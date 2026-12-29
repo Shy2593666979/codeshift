@@ -1,30 +1,30 @@
-use super::*;
+use crate::ui::app::*;
 use crate::scheduler::{self, Job, Session};
 use chrono::{Datelike, Local, NaiveDate, TimeDelta};
 
-pub(super) struct SchedulePage {
+pub(crate) struct SchedulePage {
     provider: AgentProvider,
     sessions: Vec<Session>,
     selection: Option<Session>,
-    pub(super) search: Entity<InputState>,
+    pub(crate) search: Entity<InputState>,
     date: Entity<InputState>,
     time: Entity<InputState>,
-    pub(super) editing: bool,
+    pub(crate) editing: bool,
     choosing: bool,
     history: bool,
     expanded: Option<i64>,
-    pub(super) confirming: Option<Job>,
+    pub(crate) confirming: Option<Job>,
     selected_day: Option<NaiveDate>,
     week_offset: i64,
     today: NaiveDate,
-    pub(super) filter: Entity<InputState>,
+    pub(crate) filter: Entity<InputState>,
     _filter_sub: Subscription,
     prompt: Entity<TextareaState>,
     jobs: Vec<Job>,
     generation: u64,
     search_revision: usize,
     message: String,
-    pub(super) error: String,
+    pub(crate) error: String,
     _subscription: Subscription,
 }
 
@@ -35,7 +35,7 @@ fn later(minutes: i64) -> String {
 }
 
 impl SchedulePage {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<CodeSwitcherApp>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<CodeShiftApp>) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索会话标题、目录或 ID"));
         let sub = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -80,8 +80,8 @@ impl SchedulePage {
     }
 }
 
-impl CodeSwitcherApp {
-    pub(super) fn poll_schedule(&mut self, cx: &mut Context<Self>) {
+impl CodeShiftApp {
+    pub(crate) fn poll_schedule(&mut self, cx: &mut Context<Self>) {
         if let Err(e) = self.db.tick_jobs() {
             self.schedule.error = e.to_string();
         }
@@ -100,7 +100,7 @@ impl CodeSwitcherApp {
         }
     }
 
-    pub(super) fn load_sessions(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_sessions(&mut self, cx: &mut Context<Self>) {
         self.poll_schedule(cx);
         let page = &mut self.schedule;
         page.generation += 1;
@@ -175,7 +175,7 @@ impl CodeSwitcherApp {
         cx.notify();
     }
 
-    pub(super) fn schedule_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn schedule_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let active = self.page == NavPage::Schedule;
         h_flex()
@@ -204,7 +204,7 @@ impl CodeSwitcherApp {
             .on_click(cx.listener(|this, _, _, cx| this.set_page(NavPage::Schedule, cx)))
     }
 
-    pub(super) fn show_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = &mut self.schedule;
         if page.prompt.read(cx).value().is_empty() {
             let t = later(30);
@@ -228,7 +228,7 @@ impl CodeSwitcherApp {
         }
     }
 
-    pub(super) fn render_schedule(
+    pub(crate) fn render_schedule(
         &self,
         width: f32,
         height: f32,
@@ -719,7 +719,7 @@ impl CodeSwitcherApp {
             .child(agenda)
     }
 
-    pub(super) fn render_job_confirm(&self, job: Job, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_job_confirm(&self, job: Job, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let cancel = job.status == "等待中";
         let date = chrono::DateTime::from_timestamp(job.due, 0)
@@ -911,7 +911,7 @@ impl CodeSwitcherApp {
             .child(sheet)
     }
 
-    pub(super) fn close_picker_or_editor(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_picker_or_editor(&mut self, cx: &mut Context<Self>) {
         if self.schedule.choosing {
             self.schedule.choosing = false;
         } else {
@@ -920,7 +920,7 @@ impl CodeSwitcherApp {
         cx.notify();
     }
 
-    pub(super) fn render_schedule_editor(
+    pub(crate) fn render_schedule_editor(
         &self,
         height: f32,
         cx: &mut Context<Self>,

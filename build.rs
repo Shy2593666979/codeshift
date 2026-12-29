@@ -15,8 +15,8 @@ fn main() {
     let rc_file = manifest_dir.join("assets").join("app.rc");
     let res_file = out_dir.join("app.res");
 
-    println!("cargo:rerun-if-changed=src/agy_env.rs");
-    println!("cargo:rerun-if-changed=src/cli_launcher.rs");
+    println!("cargo:rerun-if-changed=src/core/providers/agy_env.rs");
+    println!("cargo:rerun-if-changed=src/launcher/cli_launcher.rs");
     let launcher = Command::new(env::var_os("RUSTC").unwrap())
         .args([
             "--edition=2024",
@@ -27,7 +27,7 @@ fn main() {
             "-C",
             "strip=symbols",
         ])
-        .arg(manifest_dir.join("src/cli_launcher.rs"))
+        .arg(manifest_dir.join("src/launcher/cli_launcher.rs"))
         .arg("-o")
         .arg(out_dir.join("launcher.exe"))
         .status()

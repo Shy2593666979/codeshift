@@ -1,21 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod agy;
-mod agy_env;
-mod cli;
-mod codex;
-mod codex_switch;
-mod vault;
-mod db;
-mod demo;
-mod palette;
-mod provider;
-mod quota;
-mod scheduler;
-mod totp;
+mod core;
+mod ui;
 
-use crate::app::CodeSwitcherApp;
+pub(crate) use crate::core::providers::{self as provider, agy, agy_env, codex, codex_switch};
+pub(crate) use crate::core::services::{cli, scheduler};
+pub(crate) use crate::core::{db, demo, quota, totp, vault};
+pub(crate) use crate::ui::theme::palette;
+
+use crate::ui::CodeShiftApp;
 use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -23,10 +16,29 @@ use std::borrow::Cow;
 
 icon_assets!(
     ExtraIcons,
-    [KeyRound, Pencil, Trash, ShieldCheck, Lock, Clock, Calendar, CalendarPlus, Folder, MessageSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ArrowRight, HardDrive, Files, Ellipsis]
+    [
+        KeyRound,
+        Pencil,
+        Trash,
+        ShieldCheck,
+        Lock,
+        Clock,
+        Calendar,
+        CalendarPlus,
+        Folder,
+        MessageSquare,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        ChevronUp,
+        ArrowRight,
+        HardDrive,
+        Files,
+        Ellipsis
+    ]
 );
 
-pub const LOGO_APP: &str = "icons/brand-codeswitcher.svg";
+pub const LOGO_APP: &str = "icons/brand-codeshift.svg";
 pub const LOGO_CODEX: &str = "icons/brand-codex.svg";
 pub const LOGO_CLAUDE_CODE: &str = "icons/brand-claude-code.svg";
 pub const LOGO_OPENCODE: &str = "icons/brand-opencode.svg";
@@ -34,11 +46,20 @@ pub const LOGO_2FA: &str = "icons/brand-2fa.svg";
 pub const LOGO_APIKEY: &str = "icons/brand-apikey.svg";
 
 const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
-    ("icons/storage-drive.svg",include_bytes!("../assets/icons/storage-drive.svg")),
-    ("icons/storage-folder.svg",include_bytes!("../assets/icons/storage-folder.svg")),
-    ("icons/agy.svg",include_bytes!("../assets/icons/agy.svg")),
+    (
+        "icons/storage-drive.svg",
+        include_bytes!("../assets/icons/storage-drive.svg"),
+    ),
+    (
+        "icons/storage-folder.svg",
+        include_bytes!("../assets/icons/storage-folder.svg"),
+    ),
+    ("icons/agy.svg", include_bytes!("../assets/icons/agy.svg")),
     ("icons/cli.svg", include_bytes!("../assets/icons/cli.svg")),
-    (LOGO_APP, include_bytes!("../assets/icons/brand-codeswitcher.svg")),
+    (
+        LOGO_APP,
+        include_bytes!("../assets/icons/brand-codeshift.svg"),
+    ),
     (
         LOGO_CODEX,
         include_bytes!("../assets/icons/brand-codex.svg"),
@@ -102,7 +123,7 @@ fn main() {
 
             gpui_kit::open_window(options, cx, |window, cx| {
                 window.set_window_title("CodeShift");
-                cx.new(|cx| CodeSwitcherApp::new(window, cx))
+                cx.new(|cx| CodeShiftApp::new(window, cx))
             })
             .detach_and_log_err(cx);
 

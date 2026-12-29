@@ -1,4 +1,5 @@
 /target
+/design
 **/*.rs.bk
 *.pdb
 *.db

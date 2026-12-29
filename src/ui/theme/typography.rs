@@ -20,7 +20,7 @@ fn chinese_ranges(text: &str) -> Vec<Range<usize>> {
     spans
 }
 
-pub(super) trait UiText: ParentElement + Sized {
+pub trait UiText: ParentElement + Sized {
     fn ui_text(self, value: impl Into<SharedString>) -> Self {
         let text = value.into();
         let ranges = chinese_ranges(&text);

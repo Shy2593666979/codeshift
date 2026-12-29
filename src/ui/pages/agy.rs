@@ -1,7 +1,7 @@
-use super::*;
+use crate::ui::app::*;
 use crate::agy;
 const AG: AgentProvider = AgentProvider::Agy;
-pub(super) struct Page {
+pub(crate) struct Page {
     name: Entity<InputState>,
     checked: Option<Instant>,
     busy: bool,
@@ -9,7 +9,7 @@ pub(super) struct Page {
     usage: HashMap<i64, Result<Vec<QuotaWindow>, String>>,
 }
 impl Page {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<CodeSwitcherApp>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<CodeShiftApp>) -> Self {
         Self {
             name: cx.new(|cx| InputState::new(window, cx).placeholder("例如：工作账号")),
             checked: None,
@@ -19,8 +19,8 @@ impl Page {
         }
     }
 }
-impl CodeSwitcherApp {
-    pub(super) fn poll_agy(&mut self, cx: &mut Context<Self>) {
+impl CodeShiftApp {
+    pub(crate) fn poll_agy(&mut self, cx: &mut Context<Self>) {
         if self.agy.busy
             || self
                 .agy
@@ -121,7 +121,7 @@ impl CodeSwitcherApp {
         self.poll_agy(cx);
         Ok(())
     }
-    pub(super) fn agy_dialog(
+    pub(crate) fn agy_dialog(
         &mut self,
         id: Option<i64>,
         window: &mut Window,
@@ -161,7 +161,7 @@ impl CodeSwitcherApp {
  }))))
  });
     }
-    pub(super) fn render_agy(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_agy(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let accounts = self.accounts_for(AG);
         let selected = self

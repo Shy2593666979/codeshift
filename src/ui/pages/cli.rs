@@ -1,23 +1,23 @@
-use super::*;
+use crate::ui::app::*;
 use crate::cli;
 
-pub(super) struct Page {
-    pub(super) agent: AgentProvider,
+pub(crate) struct Page {
+    pub(crate) agent: AgentProvider,
     input: Entity<InputState>,
     commands: Vec<(String, i64)>,
     editing: bool,
     old: Option<String>,
-    pub(super) selected: Option<i64>,
+    pub(crate) selected: Option<i64>,
     deleting: Option<String>,
-    pub(super) busy: bool,
+    pub(crate) busy: bool,
     error: String,
     notice: String,
 }
 impl Page {
-    pub(super) fn new(
+    pub(crate) fn new(
         db: &Database,
         window: &mut Window,
-        cx: &mut Context<CodeSwitcherApp>,
+        cx: &mut Context<CodeShiftApp>,
     ) -> Self {
         let mut error = String::new();
         let commands = cli::list(&db.cli_root()).unwrap_or_else(|e| {
@@ -40,8 +40,8 @@ impl Page {
     }
 }
 
-impl CodeSwitcherApp {
-    pub(super) fn edit_cli(
+impl CodeShiftApp {
+    pub(crate) fn edit_cli(
         &mut self,
         entry: Option<(String, i64)>,
         window: &mut Window,
@@ -86,7 +86,7 @@ impl CodeSwitcherApp {
         self.cli.notice.clear();
         cx.notify();
     }
-    pub(super) fn close_cli(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_cli(&mut self, cx: &mut Context<Self>) {
         if self.cli.busy {
             return;
         }
@@ -154,7 +154,7 @@ impl CodeSwitcherApp {
         })
         .detach()
     }
-    pub(super) fn cli_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn cli_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         h_flex()
             .id("cli-nav")
@@ -191,10 +191,10 @@ impl CodeSwitcherApp {
             })
             .on_click(cx.listener(|this, _, _, cx| this.set_page(NavPage::Cli, cx)))
     }
-    pub(super) fn cli_modal_open(&self) -> bool {
+    pub(crate) fn cli_modal_open(&self) -> bool {
         self.cli.editing || self.cli.deleting.is_some()
     }
-    pub(super) fn cli_modal(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn cli_modal(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let page = &self.cli;
         let p = self.palette();
         let accounts = self.accounts_for(self.cli.agent);
@@ -495,7 +495,7 @@ impl CodeSwitcherApp {
             .text_color(p.label_primary)
             .child(sheet)
     }
-    pub(super) fn render_cli(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_cli(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let page = &self.cli;
         let accounts = self.accounts_for(self.cli.agent);

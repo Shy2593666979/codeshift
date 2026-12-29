@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Shy2593666979/codeshift"
-homepage = "https://github.com/Shy2593666979/codeshift"
 description = "Lightweight Windows desktop cockpit for AI coding agents built with Rust, GPUI, and SQLite"
 
 [[bin]]

@@ -1,4 +1,5 @@
 //! Standalone console launcher. No shell interpolation and no GUI dependency.
+#[path = "../core/providers/agy_env.rs"]
 mod agy_env;
 use std::{
     env, fs,
