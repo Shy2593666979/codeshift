@@ -435,11 +435,11 @@ if($d.DriveType -ne 'Fixed' -or $d.DriveFormat -ne 'NTFS' -or $d.AvailableFreeSp
     }
     let run = || -> Result<String> {
         ps(src,dest,r#"
-$acl=Get-Acl -LiteralPath $env:CS_TO
+$acl=[Security.AccessControl.DirectorySecurity]::new()
 $acl.SetAccessRuleProtection($true,$false)
 $uid=[Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($uid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-Set-Acl -LiteralPath $env:CS_TO -AclObject $acl
+[IO.Directory]::SetAccessControl($env:CS_TO,$acl)
 "#).context("无法保护目标目录的访问权限")?;
         // /SJ must apply only to nested links, never to the source root.
         let copy_from = src.canonicalize()?;
