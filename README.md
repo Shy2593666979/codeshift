@@ -1,91 +1,206 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/icons/app-logo.png" />
+  <img src="assets/icons/app-logo.png" width="76" height="76" alt="CodeShift Logo" />
+</picture>
+
 # CodeShift
 
-> GitHub: [https://github.com/Shy2593666979/codeshift](https://github.com/Shy2593666979/codeshift)
+**Windows 轻量级 AI Coding Agent 桌面工作台**
 
-基于 **Rust + GPUI (`gpui-kit` / `gpui-component`) + SQLite**、遵循 **Apple HIG** 设计规范构建的 Windows 轻量级 AI Coding Agent 桌面工作台，集成 **Codex / Claude Code / Antigravity (`agy`) / OpenCode 账号与额度管理**、**独立 CLI 命令并发**、**定时任务与智能补触发**、**本地离线 2FA 验证码** 及 **跨盘数据迁移**。
+多账号一键切换 · 实时额度看板 · 独立 CLI 并发 · 定时任务与智能补触发 · 离线 2FA · 跨盘数据迁移
 
-## Antigravity CLI（agy）
+<p>
+  <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20Apple%20HIG-0071EC?style=flat-square" alt="GPUI" />
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
+  <img src="https://img.shields.io/badge/Storage-SQLite%20%2B%20DPAPI-10A37F?style=flat-square" alt="SQLite DPAPI" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-6E6E76?style=flat-square" alt="MIT License" /></a>
+</p>
 
-- 在「Antigravity」点击「关联本机 agy」，即可使用本机默认登录。需要独立账号时，点击「添加账号」，填写名称，保存后点击「启动所选账号」，在官方客户端完成 Google 登录。
-- 「切换」决定 CodeShift 的启动目标和新建命令的默认选择。系统的裸命令 `agy`、已启动进程和已绑定命令保持不变。本机环境跟随系统登录，独立账号使用各自的目录。
-- 点击「绑定命令」设置 `agy-1`、`agy-2`。第一次保存后重开终端。使用 `agy-1 --continue` 继续该环境最近的会话。
-- 账号页打开时，每分钟通过 `agy usage --json` 查询额度。独立登录和额度查询要求 agy 1.5.22 或更高版本。程序优先使用本机 `%LOCALAPPDATA%\CodeShift\runtime\agy.exe`（并兼容旧版 `CodeSwitcher\runtime\agy.exe`），否则从 PATH 或官方用户安装目录查找。程序不会自动更新这个独立副本。
-- 「定时任务」选择 agy 和有本地工作目录的会话。任务按原环境和会话 ID 运行，默认环境跟随执行时的本机登录。任务通过 `--print` 传入命令行参数，请勿填写密码等秘密。应用需保持运行。
-- 独立环境保存在应用数据目录下的 `cli\agy`。删除记录前先在对应客户端退出登录。移除记录保留历史和登录文件，不会自动清理目录。
+<p>
+  <a href="#核心能力">核心能力</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#功能详解">功能详解</a> ·
+  <a href="#数据安全与加密">安全说明</a> ·
+  <a href="#快捷键">快捷键</a> ·
+  <a href="#本地构建">本地构建</a>
+</p>
 
-## 功能特性
+<br />
 
-- **Apple HIG 通高侧边栏与双主题**
-  - 左侧通高侧边栏按 `Agents`（Codex）与 `工具`（2FA 验证码）分组，内置全局搜索、浅色 / 深色分段切换与 `.codex` 目录直达。
-  - 采用 Apple Inset Grouped 分组列表设计，浅色与深色两套配色严格对齐 macOS HIG 规范。
-- **Codex 账号一键切换**
-  - 账号保存在本地 SQLite（新安装默认 `%APPDATA%\CodeShift\codeshift.db`，若已存在旧版 `%APPDATA%\CodeSwitcher\codeswitcher.db` 则自动兼容沿用；内置 SQLite 无需外部 DLL）。
-  - 点击「切换」自动备份旧凭证（保留最近 20 份），再原子替换 `%USERPROFILE%\.codex\auth.json`（支持 `CODEX_HOME`）。
-  - 本地离线解析 JSON 与 JWT Payload，自动提取邮箱、套餐（Plus / Pro / Team 等）及 Auth 模式，通过规范化 JSON 的 SHA-256 指纹匹配本地凭证。
-- **2FA 验证码（RFC 6238 TOTP）**
-  - 支持填写名称、备注并保存 Base32 密钥或 `otpauth://` 链接，纯本地离线计算，不联网。
-  - 默认脱敏为 `••• •••`，点击「查看验证码」实时展开 6 位大字动态验证码、每秒刷新的 30 秒倒计时进度条与一键复制。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/codex-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/codex-light.png" />
+  <img src="docs/screenshots/codex-light.png" width="920" alt="CodeShift 主界面" />
+</picture>
 
-## Codex 切换与验证
+</div>
 
-CodeShift 使用启动时继承的 `CODEX_HOME`，默认目录为 `%USERPROFILE%\.codex`。仅支持文件凭证。检测到 `keyring`、`auto`、`ephemeral` 或配置解析失败时会停止写入。终端自定义命令可能指定其他目录，请核对终端和应用的 CODEX_HOME 是否一致。
+---
 
-- 启动时只核对账号。点击「切换」后先备份并替换凭证，再核对 Codex 共享后台返回的邮箱。未检测到共享后台时，尝试通过独立 CLI 读取账号。
-- 仅当用户主动切换、后台邮箱不同且所有已载入会话均报告空闲时，才尝试重启后台并重新核对。会话忙碌或状态不明时，等任务完成再点「待生效」。
-- 「使用中」表示最近一次核对时本地凭证和 CLI 邮箱匹配，无法保证所有已打开的终端都采用了新账号。同邮箱多条记录、API Key 或 CLI 无法核对时保留「待生效」。
+## 核心能力
 
-## CLI 命令
+基于 **Rust + GPUI (`gpui-kit`) + 内置 SQLite** 原生构建，无 Electron / WebView 内存负担，遵循 **Apple HIG** 浅色与深色双主题规范。
 
-打开「工具 → CLI 命令」（Ctrl+7），点击「新建命令」，输入如 `codex-1` 的名称并选择账号。保存后重新打开终端，运行 `codex-1` 或 `codex-1 resume`。支持用不同命令同时运行多个账号，关闭 CodeShift 后命令仍可用。需要本机安装支持 `--no-daemon` 的 Codex CLI。
+### 支持的 Coding Agents
 
-- 首次保存将专用 bin 目录追加到用户 PATH，不修改终端配置或原有 codex。检测 PATH 及常用 PowerShell 配置中直接声明的函数和别名。动态别名仍可能优先，可运行 `Get-Command codex-1 -All` 检查。
-- 命令启动时从创建命令时的主 CODEX_HOME 同步 config.toml（包括 MCP 配置）。若主 skills 目录存在则通过 Windows 目录联接共享。独立目录中的配置修改会在下次启动时被主配置覆盖。
-- 每个账号在数据目录 `cli\profiles` 下有独立的会话、历史和原生 auth.json。该文件包含明文凭证，请保护此目录。相同账号的多个命令共用一个目录。删除最后一个绑定时移除该目录中的 auth.json 和 config.toml，保留历史。更新账号凭证或删除账号前请先移除对应命令。
-- 命令只接受 codex- 前缀，支持字母、数字、短横线及下划线。首次安装会记录 Codex 启动路径，如果移动 CLI，请编辑命令并再次保存。删除命令不会更改系统 PATH 或删除用户的 Skills。
+| Agent | 凭证管理与切换 | 额度监控 | 特色能力 |
+| :--- | :--- | :--- | :--- |
+| **Codex** | `~/.codex/auth.json` 原子替换与自动备份 | 5H / 周剩余额度与重置倒计时 | 后台/CLI 身份核对、安全重启验证、Plus 5H 自动续窗 |
+| **Claude Code** | `settings.json` 智能合并 + `.credentials.json` OAuth | 5H / 周剩余额度（OAuth 订阅） | 切换中转/官方 Key 时保留主题与偏好设置 |
+| **Antigravity (`agy`)** | 关联本机登录 + 独立隔离环境 | 每分钟 `agy usage --json` 刷新 | 独立目录登录、绑定专属 `agy-*` 并发命令 |
+| **OpenCode** | `~/.local/share/opencode/auth.json` 多 Provider 管理 | — | OAuth / API Key / 混合配置自动识别与过滤 |
 
-## 定时触发
+### 内置开发者工具
 
-在「工具 → 定时触发」中为 Codex Plus 账号分别开启。每日首次时间默认为本地 07:00，按 15 分钟调整。当天提前使用过的账号按自己的 5 小时窗口运行，跳过首次时间。后续每次到服务端重置时间再加 1 分钟时，应用先核对额度。如果已经手动开启新窗口，就跟随新的重置时间，不额外发送请求。
+| 模块 | 说明 |
+| :--- | :--- |
+| **2FA 验证码** | 纯本地离线 RFC 6238 TOTP，支持 Base32 / `otpauth://`，默认脱敏、一键展开与复制 |
+| **定时任务** | 跨 Agent 检索本地历史会话，按日历/周视图安排稍后自动执行的 Prompt 任务并记录日志 |
+| **定时触发 & 智能补触发** | 为 Codex Plus 账号配置每日首次触发时间，5H 窗口重置后自动续窗，异常漂移二次复核补发 |
+| **CLI 命令** | 绑定 `codex-*` / `agy-*` 独立原生启动器并加入用户 PATH，多账号多终端并发互不干扰 |
+| **数据迁移** | 扫描各 Agent 与隔离环境磁盘占用，校验后通过 Windows NTFS 目录联接安全迁至其他盘，支持一键迁回 |
 
-例如 06:00 开始使用且窗口恰好持续 5 小时，预计依次在 11:01、16:02、21:03 触发。当天还没使用的账号从 07:00 开始，之后预计为 12:01、17:02、22:03。跨过本地午夜后，未提前使用时重新按每日首次时间安排。如果昨天的窗口仍在使用，则至少等到它重置后 1 分钟。请保持应用运行，恢复运行时只核对当前窗口，不逐个补发错过的请求。
+---
 
-触发前核实 Plus 套餐。定时触发的模型请求固定走 HTTPS，禁用 WebSocket，不读取用户的 Codex 配置，也不影响常规会话或定时任务。使用临时目录和独立 Codex CLI 发送一次仅要求回复 OK 的请求，会消耗少量额度。仅临时使用访问令牌和身份令牌，不复制刷新令牌，不切换当前账号。登录过期时请更新保存的凭证并重新开启。
+## 界面预览
 
-## Windows 数据保护
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/codex-dark.png" alt="深色模式与实时额度" />
+      <p align="center"><sub>深色模式 · 实时 5H / 周额度看板</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/totp-light.png" alt="离线 2FA 验证码" />
+      <p align="center"><sub>离线 2FA · 实时 6 位动态码与倒计时</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/schedule-light.png" alt="定时任务日历视图" />
+      <p align="center"><sub>定时任务 · 周日历与跨 Agent 会话调度</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/trigger-light.png" alt="Codex Plus 定时触发" />
+      <p align="center"><sub>定时触发 · Codex Plus 5H 窗口自动续窗</sub></p>
+    </td>
+  </tr>
+</table>
 
-首次启动时自动使用当前 Windows 用户的 DPAPI 加密已有账号凭证和 2FA 密钥。请先退出旧版，升级后避免用旧版打开同一数据库。账号名称、邮箱、备注和任务内容仍以明文保存。新备份以 `.json.dpapi` 结尾，可在原 Windows 用户下通过文件选择器导入。历史明文备份与各客户端正在使用的凭证文件保持原格式。分发时只提供程序文件，勿打包个人数据目录。
+---
 
-## 本地构建与运行
+## 功能详解
+
+<details>
+<summary><b>Codex 切换与身份核对机制</b></summary>
+
+<br />
+
+- 默认使用启动时继承的 `CODEX_HOME`（默认 `%USERPROFILE%\.codex`），仅支持文件凭证；检测到 `keyring`、`auto`、`ephemeral` 或配置解析失败时会停止写入。
+- 点击「切换」后先加密备份旧凭证（保留最近 20 份）再原子替换 `auth.json`，随后核对 Codex 共享后台或独立 CLI 返回的邮箱。
+- 仅在用户主动切换、后台邮箱不一致且所有已载入会话均报告空闲时，才尝试重启后台并重新核对；会话忙碌时保持「待生效」，待空闲后再点核对。
+- 同邮箱多条记录、API Key 或 CLI 无法核对时保留「待生效」。
+
+</details>
+
+<details>
+<summary><b>Antigravity CLI（agy）多账号隔离与额度</b></summary>
+
+<br />
+
+- 点击「关联本机 agy」即可接入本机默认登录；需要独立账号时点击「添加账号」并在「启动所选账号」后于官方客户端完成 Google 登录。
+- 「切换」仅决定 CodeShift 的启动目标与新建命令的默认选择，不影响系统裸命令 `agy`、已运行进程及已绑定命令。
+- 独立环境存放在应用数据目录下的 `cli\agy`，支持通过「绑定命令」创建 `agy-1`、`agy-2`（首次保存后重开终端，可用 `agy-1 --continue` 恢复最近会话）。
+- 独立登录与 `agy usage --json` 额度查询要求 `agy >= 1.5.22`；优先查找 `%LOCALAPPDATA%\CodeShift\runtime\agy.exe`（兼容旧版 `CodeSwitcher\runtime\agy.exe`），否则从 `PATH` 或官方目录查找。
+
+</details>
+
+<details>
+<summary><b>独立 CLI 命令（codex-* / agy-* 并发运行）</b></summary>
+
+<br />
+
+- 打开「工具 → CLI 命令」（`Ctrl+7`），新建以 `codex-` 或 `agy-` 开头的命令并绑定账号；保存后重开终端即可并发运行（如 `codex-1`、`codex-1 resume`），关闭 CodeShift 后命令仍独立可用。
+- 首次保存自动将专用 `bin` 目录追加至用户 `PATH`，不改写终端 Profile 或原始命令，并自动检测 `PATH` 及 PowerShell 配置中的同名冲突。
+- 每个账号在数据目录 `cli\profiles` 下拥有独立会话、历史与原生 `auth.json`；启动时自动同步主 `CODEX_HOME\config.toml`（含 MCP 配置），并通过 Windows 目录联接共享主 `skills` 目录。
+- Codex 并发命令需要本机安装支持 `--no-daemon` 的 Codex CLI；更新凭证或删除账号前请先解除对应命令绑定。
+
+</details>
+
+<details>
+<summary><b>定时任务、定时触发与智能补触发</b></summary>
+
+<br />
+
+- **定时任务**（`Ctrl+5`）：支持 Codex / Claude Code / Antigravity / OpenCode，按原工作目录与会话 ID 定时执行（`agy` 任务通过 `--print` 传参，请勿填写密钥等敏感内容）。
+- **定时触发**（`Ctrl+6`）：为 Codex Plus 账号分别开启，每日首次时间默认本地 `07:00`（按 15 分钟步进）。当天提前使用过的账号自动跳过首次时间，后续每次在服务端 5H 窗口重置后 `+1 分钟` 先核对额度再按需触发。
+- **智能补触发**：约每分钟核对已开启账号额度；若已确认的当日窗口提前消失、或用量为零且重置时间随查询向后漂移，间隔 12 秒二次复核均符合条件才通过独立 HTTPS 通道补发（不读用户配置、不复制刷新令牌、不切换当前账号）。
+- 上述调度均在本地运行，需保持应用处于开启状态。
+
+</details>
+
+<details>
+<summary><b>跨盘数据迁移（NTFS 校验与目录联接）</b></summary>
+
+<br />
+
+1. 打开「工具 → 数据迁移」（`Ctrl+8`），扫描 Codex、Claude Code、Antigravity、OpenCode 及各独立 CLI 环境的磁盘占用。
+2. 迁移前先关闭对应客户端、终端进程与编辑器扩展，在本地固定 NTFS 磁盘选择一个空目录（如 `D:\codex`，数据直接写入该目录）。
+3. 应用自动复制文件（跳过 Codex 临时套接字）、校验文件内容与内部链接，再将原目录重命名并在原位创建 Windows 目录联接；默认保留原盘同级备份，确认客户端历史无误后手动删除释放空间。
+4. 随时可点击「迁回原位」将最新数据复制校验并恢复为普通目录。
+
+</details>
+
+---
+
+## 数据安全与加密
+
+- **Windows DPAPI 加密**：首次启动时在单个事务中自动使用当前 Windows 用户的 DPAPI 加密所有账号凭证与 2FA 密钥，并开启 SQLite `secure_delete`。
+- **加密备份**：新生成的凭证备份均以 `.json.dpapi` 保存，可在原 Windows 用户下直接通过文件选择器导入。
+- **数据目录与向下兼容**：
+  - 全新安装默认存储于 `%APPDATA%\CodeShift\codeshift.db`。
+  - 若本机已存在旧版 `%APPDATA%\CodeSwitcher\codeswitcher.db`，将自动平滑沿用，不影响原有 DPAPI 密钥、已绑定的 CLI 命令与目录联接。
+- **分发提示**：切勿将个人 `%APPDATA%\CodeShift` / `CodeSwitcher` 目录随程序一起打包分发。
+
+---
+
+## 快捷键
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Ctrl + 1` ~ `Ctrl + 3` | 切换 Codex / Claude Code / OpenCode |
+| `Ctrl + 4` ~ `Ctrl + 8` | 切换 2FA / 定时任务 / 定时触发 / CLI 命令 / 数据迁移 |
+| `Ctrl + N` | 当前页面新建账号 / 密钥 / 任务 / CLI 命令 |
+| `Ctrl + F` | 聚焦当前页面搜索框 |
+| `Ctrl + B` | 展开 / 收起左侧边栏 |
+| `Esc` | 关闭当前弹窗或取消迁移预览 |
+
+---
+
+## 本地构建
+
+环境要求：**Windows 10/11 (x64)**、**Rust 工具链**（由 [rust-toolchain.toml](rust-toolchain.toml) 自动锁定）、**Windows SDK**（含 `fxc.exe` 与 `rc.exe`）。
 
 ```powershell
-# 如果本机 Windows SDK 不在默认注册表路径，请先指定 fxc.exe：
+# 1. 如 Windows SDK 不在默认注册表路径，先指定 fxc.exe：
 $env:GPUI_FXC_PATH = (Get-Command fxc.exe).Source
 
-# 运行单元测试（含 RFC 6238 TOTP 官方向量、SQLite CRUD 与 Codex JSON 解析）
+# 2. 运行全部单元测试（TOTP / DPAPI / 额度解析 / CLI 生命周期 / 迁移校验 / 调度）
 cargo test
 
-# 启动开发版
+# 3. 启动开发版
 cargo run
 
-# 构建单文件 Release（无控制台黑窗）
+# 4. 构建单文件精简 Release（无控制台黑窗，已开启 LTO 与 strip）
 cargo build --release
 ```
 
+---
 
-## 智能补触发
+## License
 
-应用约每分钟核对已开启账号的额度。已确认的当日窗口若提前消失，或用量为零且重置时间随查询时间一起向后移动，间隔 12 秒复查，两次符合条件才通过相同的 HTTP 通道补发。已有新窗口、额度不足或查询失败时不补发。正常到期走重置后 1 分钟的调度。
-
-每个账号独立保存窗口和最近请求，发送前在本地数据库登记，防止重启或多个实例重复发送。如果请求失败或窗口未确认，暂按请求时间加 5 小时 1 分钟安排，查到真实窗口后再校正。关闭账号开关即停止后续监测。
-
-## 数据迁移
-
-打开「工具 → 数据迁移」（Ctrl+8），选择需要迁移的目录。页面列出 Codex、Claude Code、Antigravity CLI、OpenCode 的数据位置，以及已绑定的 Codex CLI 账号和独立 Antigravity 环境。多个别名共用一个目录时一起迁移。统计按路径和文件类型估算，数据库中也可能包含会话，目录内部的共享链接不重复统计。
-
-1. 关闭对应的桌面端、终端进程和编辑器扩展，暂停其他可能写入该目录的程序。应用会检查常见进程名，但无法发现所有后台写入者。
-2. 点击「迁移设置」进入详情页，核对迁移范围。点击「选择文件夹」，在本地 NTFS 固定磁盘上选择可信的空文件夹。例如选择 D:\codex，数据就直接保存在 D:\codex，不会追加子目录。目标与源目录不能相同或互相包含。迁移时会为目标设置当前用户的访问权限。可以更改位置，按 Esc 返回，选好目录不会自动执行迁移。
-3. 核对完整路径并选择是否保留原盘备份。点击开始后，应用复制目录内的文件（包括配置和登录凭证），跳过已识别的 Codex 临时通信套接字，校验文件内容和内部链接，再将原目录重命名并在原位置放置 Windows 目录联接。切换失败会尝试恢复原名。请等到完成后再退出应用。
-4. 默认「保留备份」会在原目录旁保留一份同级备份。重新打开客户端，检查历史记录并新建会话，确认无误后手动删除页面所示的备份才能释放原盘空间。若明确选择「不保留」，点击「迁移并删除原副本」后，应用会在切换成功并再次校验后永久删除本次的原副本，不经过回收站。切勿删除正在使用的目标目录。
-5. 要恢复到原盘，请退出客户端并点击「迁回原位」。程序复制当前最新数据，校验后将原位置恢复为普通目录。迁移盘上的副本和以前的备份均保留，请妥善保管。
-
-如果复制或校验失败，请检查错误中指出的副本和磁盘空间，原数据未切换时仍可继续使用。意外断电后若原路径缺失，请先停止客户端，检查同级备份和目标副本，确认最新数据后再恢复原名。迁移仅覆盖页面显示的目录，不包括其他位置的配置、安装文件或项目代码。
+[MIT](LICENSE) © 2026 CodeShift contributors
