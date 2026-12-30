@@ -32,9 +32,14 @@ fn run() -> io::Result<i32> {
     let mut lines = data.lines();
     let invalid =
         || io::Error::other("Invalid binding. Edit and save the command in CodeShift.");
-    if !matches!(lines.next(), Some("CodeShift-v1") | Some("CodeSwitcher-v1")) {
-        return Err(invalid());
-    }
+    let is_agy = match lines.next() {
+        Some("CodeShift-v2-agy") => true,
+        Some("CodeShift-v2-codex") => false,
+        Some("CodeShift-v1") | Some("CodeSwitcher-v1") => {
+            name.to_ascii_lowercase().starts_with("agy-")
+        }
+        _ => return Err(invalid()),
+    };
     let id = lines
         .next()
         .ok_or_else(invalid)?
@@ -45,7 +50,7 @@ fn run() -> io::Result<i32> {
     if !source.is_absolute() || !program.is_absolute() {
         return Err(invalid());
     }
-    if name.to_ascii_lowercase().starts_with("agy-") {
+    if is_agy {
         let mut cmd = Command::new(program);
         if source != root {
             if source.parent() != Some(&root.join("agy")) {

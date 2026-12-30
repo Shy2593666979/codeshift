@@ -6,6 +6,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use std::cell::RefCell;
+use std::time::Duration;
 
 const POPUP_TITLE: &str = "CodeShiftTrayMenu";
 
@@ -14,18 +15,35 @@ thread_local! {
 }
 
 pub(crate) struct TrayMenuPopup {
-    _activation_sub: Subscription,
+    _dismiss_task: Task<()>,
 }
 
 impl TrayMenuPopup {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let sub = cx.observe_window_activation(window, |_, window, _| {
-            if !window.is_window_active() {
-                window.remove_window();
+    fn new(hwnd: isize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Because the popup uses WS_EX_NOACTIVATE (so Windows' tray overflow flyout stays
+        // steady while hovering), watch for Escape or any fresh click outside the popup rect.
+        let dismiss_task = cx.spawn_in(window, async move |_, cx| {
+            let mut prev_down = true; // ignore any button still held at open instant
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+                let (outside_or_esc, btn_down) = tray::is_escape_or_outside_click(hwnd);
+                let fresh_dismiss = outside_or_esc && (!btn_down || !prev_down);
+                prev_down = btn_down;
+                if fresh_dismiss {
+                    let _ = cx.update(|window, _| {
+                        window.remove_window();
+                    });
+                    break;
+                }
             }
         });
         Self {
-            _activation_sub: sub,
+            _dismiss_task: dismiss_task,
         }
     }
 }
@@ -114,7 +132,7 @@ pub(crate) fn open_tray_popup(x: f32, y: f32, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
-        focus: true,
+        focus: false,
         show: true,
         kind: WindowKind::PopUp,
         is_movable: false,
@@ -131,7 +149,7 @@ pub(crate) fn open_tray_popup(x: f32, y: f32, cx: &mut App) {
         ACTIVE_POPUP.with(|cell| {
             *cell.borrow_mut() = Some(handle);
         });
-        cx.new(|cx| TrayMenuPopup::new(window, cx))
+        cx.new(|cx| TrayMenuPopup::new(hwnd, window, cx))
     })
     .detach_and_log_err(cx);
 }

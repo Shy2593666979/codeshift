@@ -757,13 +757,6 @@ impl CodeShiftApp {
                                             )
                                         }),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(type_scale::CAPTION))
-                                        .text_color(p.label_secondary)
-                                        .truncate()
-                                        .child(display(&row.loc.path)),
-                                )
                                 .when_some(row.link.as_ref(), |e, t| {
                                     e.child(
                                         div()
@@ -787,7 +780,7 @@ impl CodeShiftApp {
                                         .ui_text(if linked {
                                             "迁回原位"
                                         } else {
-                                            "迁移设置"
+                                            "开始迁移"
                                         })
                                         .when(!page.busy, |e| {
                                             e.cursor_pointer()
@@ -843,9 +836,6 @@ impl CodeShiftApp {
             }
             content = content.child(card);
         }
-        content = content.child(div().text_size(px(type_scale::CAPTION)).text_color(p.label_secondary).ui_text(
-            "仅统计目录内的文件，跳过共享链接。数据库可能包含会话。请选择可信的本地 NTFS 磁盘。",
-        ));
         content
     }
 }

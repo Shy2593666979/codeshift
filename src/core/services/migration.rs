@@ -80,9 +80,13 @@ pub fn locations(db: &Database) -> Vec<Location> {
                     }
                 }
             }
-            for (name, id) in crate::cli::list(&root).unwrap_or_default() {
-                if name.starts_with("codex-") {
-                    add(a, name, root.join("profiles").join(id.to_string()))
+            for item in crate::cli::list(&root).unwrap_or_default() {
+                if item.provider == AgentProvider::Codex {
+                    add(
+                        a,
+                        item.name,
+                        root.join("profiles").join(item.account_id.to_string()),
+                    )
                 }
             }
         }

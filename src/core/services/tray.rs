@@ -12,7 +12,7 @@ use std::{
     },
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
         Dwm::{
             DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -25,6 +25,7 @@ use windows_sys::Win32::{
     },
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON},
         Shell::{
             NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
             Shell_NotifyIconW,
@@ -32,13 +33,13 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW,
             EnumThreadWindows, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetMessageW,
-            GetWindowLongPtrW, GetWindowTextW, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindow,
-            LR_DEFAULTSIZE, LoadIconW, LoadImageW, MSG, PostMessageW, PostQuitMessage,
-            RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
-            SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
-            WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW,
-            WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+            GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IDI_APPLICATION, IMAGE_ICON,
+            IsIconic, IsWindow, LR_DEFAULTSIZE, LoadIconW, LoadImageW, MSG, PostMessageW,
+            PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+            SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE,
+            WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
         },
     },
 };
@@ -182,8 +183,9 @@ pub fn quit_app() {
     }
 }
 
-/// Apply native Windows 11 rounded corners, hairline border, and tool-window style
-/// (hidden from taskbar, always on top) to a GPUI popup HWND.
+/// Apply native Windows 11 rounded corners, hairline border, and non-activating tool-window
+/// style so opening or hovering the tray popup never steals focus from Windows' tray overflow
+/// flyout ("显示隐藏的图标") and never appears on the taskbar.
 pub fn style_popup_hwnd(hwnd_raw: isize, dark: bool) {
     let hwnd = hwnd_raw as HWND;
     if hwnd.is_null() {
@@ -191,7 +193,8 @@ pub fn style_popup_hwnd(hwnd_raw: isize, dark: bool) {
     }
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let new_ex = (ex | (WS_EX_TOOLWINDOW as isize)) & !(WS_EX_APPWINDOW as isize);
+        let new_ex = (ex | (WS_EX_TOOLWINDOW as isize) | (WS_EX_NOACTIVATE as isize))
+            & !(WS_EX_APPWINDOW as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
         SetWindowPos(
             hwnd,
@@ -227,7 +230,31 @@ pub fn style_popup_hwnd(hwnd_raw: isize, dark: bool) {
             (&border as *const u32) as _,
             size_of::<u32>() as u32,
         );
-        SetForegroundWindow(hwnd);
+    }
+}
+
+/// Poll whether Escape was pressed or a mouse button is down outside `hwnd_raw`.
+pub fn is_escape_or_outside_click(hwnd_raw: isize) -> (bool, bool) {
+    unsafe {
+        let esc = (GetAsyncKeyState(VK_ESCAPE as i32) as u16 & 0x8000) != 0;
+        let btn_down = ((GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0)
+            || ((GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000) != 0);
+        if esc {
+            return (true, btn_down);
+        }
+        if !btn_down {
+            return (false, false);
+        }
+        let hwnd = hwnd_raw as HWND;
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return (true, true);
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        let mut rc: RECT = std::mem::zeroed();
+        GetCursorPos(&mut pt);
+        GetWindowRect(hwnd, &mut rc);
+        let inside = pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
+        (!inside, true)
     }
 }
 

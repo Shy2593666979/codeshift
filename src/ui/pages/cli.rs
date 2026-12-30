@@ -1,10 +1,11 @@
 use crate::ui::app::*;
-use crate::cli;
+use crate::cli::{self, CommandBinding};
 
 pub(crate) struct Page {
     pub(crate) agent: AgentProvider,
     input: Entity<InputState>,
-    pub(crate) commands: Vec<(String, i64)>,
+    _input_sub: Subscription,
+    pub(crate) commands: Vec<CommandBinding>,
     editing: bool,
     old: Option<String>,
     pub(crate) selected: Option<i64>,
@@ -24,9 +25,16 @@ impl Page {
             error = e.to_string();
             Vec::new()
         });
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("codex-work"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("例如 work、cx1"));
+        let _input_sub = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.cli.error.clear();
+                cx.notify();
+            }
+        });
         Self {
             input,
+            _input_sub,
             commands,
             agent: AgentProvider::Codex,
             editing: false,
@@ -41,6 +49,33 @@ impl Page {
 }
 
 impl CodeShiftApp {
+    fn cli_input_validation(&self, cx: &Context<Self>) -> (bool, Option<&'static str>) {
+        let raw = self.cli.input.read(cx).value();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return (false, None);
+        }
+        let normalized = trimmed.to_ascii_lowercase();
+        if let Err(msg) = cli::validate_name(&normalized) {
+            return (false, Some(msg));
+        }
+        let is_same_as_old = self
+            .cli
+            .old
+            .as_deref()
+            .is_some_and(|old| old.eq_ignore_ascii_case(&normalized));
+        if !is_same_as_old
+            && self
+                .cli
+                .commands
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case(&normalized))
+        {
+            return (false, Some("命令名称已存在"));
+        }
+        (self.cli.selected.is_some(), None)
+    }
+
     pub(crate) fn edit_cli(
         &mut self,
         entry: Option<(String, i64)>,
@@ -52,7 +87,7 @@ impl CodeShiftApp {
         }
         let next = (1..)
             .map(|n| format!("{}-{n}", self.cli.agent.id()))
-            .find(|s| !self.cli.commands.iter().any(|(n, _)| n == s))
+            .find(|s| !self.cli.commands.iter().any(|c| c.name.eq_ignore_ascii_case(s)))
             .unwrap();
         self.cli.selected = entry
             .as_ref()
@@ -70,7 +105,7 @@ impl CodeShiftApp {
             .or_else(|| {
                 self.accounts_for(self.cli.agent)
                     .iter()
-                    .find(|a| !self.cli.commands.iter().any(|(_, id)| *id == a.id))
+                    .find(|a| !self.cli.commands.iter().any(|c| c.account_id == a.id))
                     .or_else(|| self.accounts_for(self.cli.agent).first())
                     .map(|a| a.id)
             });
@@ -105,6 +140,14 @@ impl CodeShiftApp {
             };
             n
         } else {
+            let (can_save, err) = self.cli_input_validation(cx);
+            if !can_save {
+                if let Some(msg) = err {
+                    self.cli.error = msg.to_string();
+                    cx.notify();
+                }
+                return;
+            }
             self.cli.input.read(cx).value().trim().to_ascii_lowercase()
         };
         let selected = self
@@ -237,8 +280,8 @@ impl CodeShiftApp {
             let account = page
                 .commands
                 .iter()
-                .find(|(n, _)| n == name)
-                .and_then(|(_, id)| accounts.iter().find(|a| a.id == *id));
+                .find(|c| &c.name == name)
+                .and_then(|c| accounts.iter().find(|a| a.id == c.account_id));
             sheet = sheet.child(
                 v_flex()
                     .p_5()
@@ -316,6 +359,9 @@ impl CodeShiftApp {
                 );
             }
 
+            let (_, live_error) = self.cli_input_validation(cx);
+            let input_invalid = live_error.is_some();
+
             sheet = sheet.child(
                 v_flex()
                     .px_5()
@@ -324,18 +370,7 @@ impl CodeShiftApp {
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().font_semibold().ui_text("命令名称"))
-                                    .child(div().text_size(px(type_scale::CAPTION)).text_color(p.label_tertiary).ui_text(
-                                        format!(
-                                            "以 {}- 开头，可用字母、数字、短横线和下划线",
-                                            page.agent.id()
-                                        ),
-                                    )),
-                            )
+                            .child(div().font_semibold().ui_text("命令名称"))
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -345,17 +380,33 @@ impl CodeShiftApp {
                                     .rounded(px(8.))
                                     .bg(p.code_bg)
                                     .border_1()
-                                    .border_color(p.input_border)
+                                    .border_color(if input_invalid {
+                                        p.system_red
+                                    } else {
+                                        p.input_border
+                                    })
                                     .child(
                                         Icon::default()
                                             .path("icons/cli.svg")
                                             .size(px(18.))
-                                            .text_color(p.system_blue_soft_text),
+                                            .text_color(if input_invalid {
+                                                p.system_red
+                                            } else {
+                                                p.system_blue_soft_text
+                                            }),
                                     )
                                     .child(div().flex_1().font_family(mono.clone()).child(
                                         Input::new(&page.input).appearance(false).bordered(false),
                                     )),
-                            ),
+                            )
+                            .when_some(live_error, |e, msg| {
+                                e.child(
+                                    div()
+                                        .text_size(px(type_scale::CAPTION))
+                                        .text_color(p.system_red)
+                                        .ui_text(msg),
+                                )
+                            }),
                     )
                     .child(
                         v_flex()
@@ -376,6 +427,8 @@ impl CodeShiftApp {
                     ),
             );
         }
+        let (can_save_form, _) = self.cli_input_validation(cx);
+        let submit_enabled = !page.busy && (deleting || can_save_form);
         sheet = sheet
             .when(!page.error.is_empty(), |e| {
                 e.child(
@@ -394,16 +447,7 @@ impl CodeShiftApp {
                     .border_color(p.hairline)
                     .items_center()
                     .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(type_scale::CAPTION))
-                            .text_color(p.label_secondary)
-                            .when(!deleting, |e| {
-                                e.ui_text("首次保存会更新用户 PATH，请重新打开终端。")
-                            }),
-                    )
+                    .child(div().flex_1())
                     .child(
                         div()
                             .id("cancel-cli")
@@ -418,7 +462,6 @@ impl CodeShiftApp {
                     .child(
                         div()
                             .id("save-cli")
-                            .cursor_pointer()
                             .px_4()
                             .py_2()
                             .rounded(px(8.))
@@ -429,7 +472,10 @@ impl CodeShiftApp {
                             } else {
                                 p.accent_fill
                             })
-                            .hover(|s| s.opacity(0.86))
+                            .when(submit_enabled, |e| {
+                                e.cursor_pointer().hover(|s| s.opacity(0.86))
+                            })
+                            .when(!submit_enabled, |e| e.opacity(0.42))
                             .ui_text(if page.busy {
                                 "处理中…"
                             } else if deleting {
@@ -437,9 +483,11 @@ impl CodeShiftApp {
                             } else {
                                 "保存命令"
                             })
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.save_cli(deleting, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if submit_enabled {
+                                    this.save_cli(deleting, cx);
+                                }
+                            })),
                     ),
             );
         div()
@@ -551,7 +599,7 @@ impl CodeShiftApp {
         let commands: Vec<_> = page
             .commands
             .iter()
-            .filter(|(n, _)| n.starts_with(page.agent.id()))
+            .filter(|c| c.provider == page.agent)
             .cloned()
             .collect();
         let target = page.agent;
@@ -568,7 +616,7 @@ impl CodeShiftApp {
         {
             let unbound = accounts
                 .iter()
-                .filter(|a| !page.commands.iter().any(|(_, id)| *id == a.id))
+                .filter(|a| !page.commands.iter().any(|c| c.account_id == a.id))
                 .collect::<Vec<_>>();
             let group = || {
                 v_flex()
@@ -587,10 +635,12 @@ impl CodeShiftApp {
                     .child(div().text_color(p.label_tertiary).child(n.to_string()))
             };
             let mut rows = group();
-            for (index, (name, id)) in commands.iter().enumerate() {
-                let account = accounts.iter().find(|a| a.id == *id);
+            for (index, binding) in commands.iter().enumerate() {
+                let name = &binding.name;
+                let id = binding.account_id;
+                let account = accounts.iter().find(|a| a.id == id);
                 let copy = name.clone();
-                let edit = (name.clone(), *id);
+                let edit = (name.clone(), id);
                 let del = name.clone();
                 let icon = |key: &'static str| {
                     div()
@@ -688,7 +738,8 @@ impl CodeShiftApp {
                         ),
                 );
             }
-            if let Some((sample, _)) = commands.first() {
+            if let Some(first) = commands.first() {
+                let sample = &first.name;
                 content = content.child(
                     v_flex()
                         .gap_2p5()

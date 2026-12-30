@@ -9,19 +9,54 @@ use std::{
 };
 
 const LAUNCHER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/launcher.exe"));
-const HEADER: &str = "CodeSwitcher-v1";
+const HEADER_LEGACY: &str = "CodeSwitcher-v1";
+const HEADER_V1: &str = "CodeShift-v1";
+const HEADER_V2_CODEX: &str = "CodeShift-v2-codex";
+const HEADER_V2_AGY: &str = "CodeShift-v2-agy";
+
+const RESERVED_CLIENTS: &[&str] = &["codex", "agy", "claude", "opencode"];
+const RESERVED_SYSTEM: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9", "cd", "cls",
+    "dir", "echo", "exit", "set", "start", "type", "copy", "del", "move", "ren", "mkdir", "rmdir",
+    "ls", "cat", "rm", "cp", "mv", "pwd", "clear",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandBinding {
+    pub name: String,
+    pub account_id: i64,
+    pub provider: AgentProvider,
+}
+
+pub fn validate_name(s: &str) -> std::result::Result<(), &'static str> {
+    if s.is_empty() {
+        return Err("请输入命令名称");
+    }
+    if s.len() > 40 {
+        return Err("命令名称不能超过 40 个字符");
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("仅支持英文字母、数字、短横线 (-) 和下划线 (_)");
+    }
+    if !s.as_bytes()[0].is_ascii_alphanumeric() {
+        return Err("必须以英文字母或数字开头");
+    }
+    let lower = s.to_ascii_lowercase();
+    if RESERVED_CLIENTS.contains(&lower.as_str()) {
+        return Err("不能与原客户端命令同名");
+    }
+    if RESERVED_SYSTEM.contains(&lower.as_str()) {
+        return Err("不能使用系统或终端保留名称");
+    }
+    Ok(())
+}
 
 fn valid(s: &str) -> bool {
-    let Some(tail) = s.strip_prefix("codex-").or_else(|| s.strip_prefix("agy-")) else {
-        return false;
-    };
-    s.len() <= 40
-        && tail
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    validate_name(s).is_ok()
 }
 fn binding(root: &Path, name: &str) -> PathBuf {
     root.join("bindings").join(format!("{name}.link"))
@@ -33,7 +68,7 @@ fn profile(root: &Path, id: i64) -> PathBuf {
     root.join("profiles").join(id.to_string())
 }
 
-pub fn list(root: &Path) -> Result<Vec<(String, i64)>> {
+pub fn list(root: &Path) -> Result<Vec<CommandBinding>> {
     let mut items = Vec::new();
     let dir = root.join("bindings");
     if !dir.try_exists()? {
@@ -53,30 +88,38 @@ pub fn list(root: &Path) -> Result<Vec<(String, i64)>> {
         };
         let text = fs::read_to_string(&path)?;
         let mut parts = text.lines();
-        ensure!(
-            matches!(parts.next(), Some(HEADER) | Some("CodeShift-v1")),
-            "命令配置损坏"
-        );
-        items.push((
-            name.to_owned(),
-            parts.next().context("命令缺少账号")?.parse()?,
-        ));
+        let provider = match parts.next() {
+            Some(HEADER_V2_AGY) => AgentProvider::Agy,
+            Some(HEADER_V2_CODEX) => AgentProvider::Codex,
+            Some(HEADER_LEGACY) | Some(HEADER_V1) => {
+                if name.to_ascii_lowercase().starts_with("agy-") {
+                    AgentProvider::Agy
+                } else {
+                    AgentProvider::Codex
+                }
+            }
+            _ => bail!("命令配置损坏"),
+        };
+        items.push(CommandBinding {
+            name: name.to_owned(),
+            account_id: parts.next().context("命令缺少账号")?.parse()?,
+            provider,
+        });
     }
-    items.sort();
+    items.sort_by(|a, b| a.name.cmp(&b.name).then(a.account_id.cmp(&b.account_id)));
     Ok(items)
 }
 pub fn ensure_unbound(root: &Path, id: i64) -> Result<()> {
-    if let Some((name, _)) = list(root)?.into_iter().find(|(_, v)| *v == id) {
-        bail!("请先在「CLI 命令」中解除 {name} 的绑定")
+    if let Some(item) = list(root)?.into_iter().find(|item| item.account_id == id) {
+        bail!("请先在「CLI 命令」中解除 {} 的绑定", item.name)
     }
     Ok(())
 }
 
 fn check_name(root: &Path, name: &str, editing: bool) -> Result<()> {
-    ensure!(
-        valid(name),
-        "请用 codex- 或 agy- 开头，后接字母或数字，可含短横线和下划线，最多 40 位"
-    );
+    if let Err(reason) = validate_name(name) {
+        bail!("{reason}");
+    }
     if !editing {
         ensure!(
             !binding(root, name).try_exists()? && !binary(root, name).try_exists()?,
@@ -160,7 +203,7 @@ fn atomic(path: &Path, data: &[u8], replace: bool) -> Result<()> {
     Ok(())
 }
 fn cleanup(root: &Path, id: i64) -> Result<()> {
-    if list(root)?.iter().any(|(_, v)| *v == id) {
+    if list(root)?.iter().any(|item| item.account_id == id) {
         return Ok(());
     }
     for file in ["auth.json", "config.toml"] {
@@ -172,9 +215,9 @@ fn cleanup(root: &Path, id: i64) -> Result<()> {
     Ok(())
 }
 fn remove_inner(root: &Path, name: &str) -> Result<()> {
-    let (_, id) = list(root)?
+    let item = list(root)?
         .into_iter()
-        .find(|(n, _)| n == name)
+        .find(|item| item.name == name)
         .context("命令不存在")?;
     let exe = binary(root, name);
     if exe.try_exists()? {
@@ -185,7 +228,7 @@ fn remove_inner(root: &Path, name: &str) -> Result<()> {
         fs::remove_file(exe).context("请关闭正在使用该命令的终端后重试")?;
     }
     fs::remove_file(binding(root, name))?;
-    cleanup(root, id)
+    cleanup(root, item.account_id)
 }
 fn owned_launcher(root: &Path, name: &str, exe: &Path) -> Result<bool> {
     use sha2::{Digest, Sha256};
@@ -239,22 +282,30 @@ fn install(
     use sha2::{Digest, Sha256};
     let agy = a.provider == "agy";
     ensure!(agy || a.provider == "codex", "不支持此客户端");
-    let prefix = if agy { "agy-" } else { "codex-" };
-    ensure!(
-        name.starts_with(prefix) && old.is_none_or(|v| v.starts_with(prefix)),
-        "请用 {prefix} 开头"
-    );
+    let expected_provider = if agy {
+        AgentProvider::Agy
+    } else {
+        AgentProvider::Codex
+    };
+    let header = if agy {
+        HEADER_V2_AGY
+    } else {
+        HEADER_V2_CODEX
+    };
     let _lock = lock(root)?;
     let entries = list(root)?;
     let prev = old
         .map(|s| {
             entries
                 .iter()
-                .find(|(n, _)| n == s)
+                .find(|item| item.name == s)
                 .context("原命令已不存在")
         })
         .transpose()?;
-    let same = old == Some(name);
+    if let Some(prev_item) = prev {
+        ensure!(prev_item.provider == expected_provider, "原命令客户端不匹配");
+    }
+    let same = old.is_some_and(|v| v.eq_ignore_ascii_case(name));
     check_name(root, name, same)?;
     let bin = root.join("bin");
     let home = profile(root, a.id);
@@ -269,6 +320,7 @@ fn install(
             "命令文件冲突，未覆盖"
         );
     }
+    let update_exe = exists && fs::read(&exe)? != LAUNCHER;
     let skills = source.join("skills");
     let link = home.join("skills");
     if !agy && skills.is_dir() {
@@ -284,11 +336,11 @@ fn install(
     }
     let auth = home.join("auth.json");
     let fresh = !agy && !auth.try_exists()?;
-    if !agy && !fresh && !entries.iter().any(|(_, id)| *id == a.id) {
+    if !agy && !fresh && !entries.iter().any(|item| item.account_id == a.id) {
         bail!("发现未关联的凭证，请检查独立目录后重试")
     }
     let mut text = format!(
-        "{HEADER}\n{}\n{}\n{}\n",
+        "{header}\n{}\n{}\n{}\n",
         a.id,
         source.display(),
         cmd.get_program().to_string_lossy()
@@ -307,6 +359,8 @@ fn install(
         if !exists {
             atomic(&exe, LAUNCHER, false)?;
             created_exe = true;
+        } else if update_exe {
+            atomic(&exe, LAUNCHER, true).context("请关闭正在使用该命令的终端后重试")?;
         }
         if register {
             install_path(&bin)?;
@@ -323,14 +377,14 @@ fn install(
         }
         return Err(e);
     }
-    if let Some((n, id)) = prev {
+    if let Some(prev_item) = prev {
         if !same {
-            if let Err(e) = remove_inner(root, n) {
+            if let Err(e) = remove_inner(root, &prev_item.name) {
                 let _ = remove_inner(root, name);
                 return Err(e);
             }
-        } else if *id != a.id {
-            cleanup(root, *id)?;
+        } else if prev_item.account_id != a.id {
+            cleanup(root, prev_item.account_id)?;
         }
     }
     Ok(())
@@ -343,17 +397,29 @@ mod tests {
     #[test]
     fn names_are_shell_safe() {
         for n in [
+            "",
             "codex",
-            "codex-",
+            "agy",
+            "claude",
+            "opencode",
+            "con",
+            "NUL",
+            "dir",
+            "-bad",
+            "_bad",
             "codex-..",
             "codex-a.exe",
             "codex-a & b",
             "codex-../hello",
             "codex-1|dir",
+            "中文命令",
+            "a1234567890123456789012345678901234567890",
         ] {
-            assert!(!valid(n))
+            assert!(!valid(n), "expected invalid: {n}");
         }
-        assert!(valid("codex-work_1"));
+        for n in ["codex-work_1", "work", "cx1", "my_agy", "2fast-cli"] {
+            assert!(valid(n), "expected valid: {n}");
+        }
     }
     #[test]
     fn agy_alias_lifecycle() -> Result<()> {
@@ -403,11 +469,14 @@ mod tests {
             Ok(())
         };
         add(None, "agy-test-771", 1)?;
-        add(None, "agy-test-772", 2)?;
-        add(Some("agy-test-771"), "agy-test-773", 3)?;
+        add(None, "studio-772", 2)?;
+        add(Some("agy-test-771"), "custom_agy_773", 3)?;
         assert!(!binary(&root, "agy-test-771").exists());
-        remove(&root, "agy-test-772")?;
-        remove(&root, "agy-test-773")?;
+        let bindings = list(&root)?;
+        assert_eq!(bindings.len(), 2);
+        assert!(bindings.iter().all(|b| b.provider == AgentProvider::Agy));
+        remove(&root, "studio-772")?;
+        remove(&root, "custom_agy_773")?;
         assert!(list(&root)?.is_empty());
         Ok(())
     }
@@ -459,8 +528,8 @@ mod tests {
             install(&root, old, name, a, &source, &cmd, false)
         };
         let n1 = "codex-test-cs-9871";
-        let n2 = "codex-test-cs-9872";
-        let n3 = "codex-test-cs-9873";
+        let n2 = "work-cs-9872";
+        let n3 = "cx_cs_9873";
         add(None, n1, &a)?;
         add(None, n2, &b)?;
         assert!(add(None, n1, &b).is_err());

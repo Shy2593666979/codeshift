@@ -99,6 +99,7 @@ pub struct CodeShiftApp {
     pub(crate) autostart: bool,
     pub(crate) close_to_tray: bool,
     pub(crate) prevent_sleep: bool,
+    focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
     _ticker: Task<()>,
 }
@@ -226,6 +227,16 @@ impl CodeShiftApp {
         if prevent_sleep && !quota::is_demo_mode() {
             let _ = crate::core::services::system::set_prevent_sleep(true);
         }
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        let act_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active()
+                && !window.has_active_dialog(cx)
+                && !this.focus_handle.contains_focused(window, cx)
+            {
+                this.focus_handle.focus(window, cx);
+            }
+        });
         let sidebar = crate::ui::sidebar::SidebarState::load(&db);
         let mut app = Self {
             migration: migration::Page::default(),
@@ -254,7 +265,8 @@ impl CodeShiftApp {
             autostart,
             close_to_tray,
             prevent_sleep,
-            _subscriptions: vec![sub],
+            focus_handle,
+            _subscriptions: vec![sub, act_sub],
             _ticker: ticker,
         };
         if let Err(err) = app.db.recover_jobs() {
@@ -515,25 +527,44 @@ impl CodeShiftApp {
     }
 
     fn handle_shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page == NavPage::Migration && event.keystroke.key == "escape" {
-            self.cancel_review(cx);
+        if event.keystroke.key == "escape" {
+            if self.page == NavPage::Migration && self.review_open() {
+                self.cancel_review(cx);
+                return;
+            }
+            if self.page == NavPage::Cli && self.cli_modal_open() {
+                self.close_cli(cx);
+                return;
+            }
+            if self.page == NavPage::Schedule && self.schedule.confirming.is_some() {
+                self.schedule.confirming = None;
+                cx.notify();
+                return;
+            }
+            if self.page == NavPage::Schedule && self.schedule.editing {
+                self.close_picker_or_editor(cx);
+                return;
+            }
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+                return;
+            }
+            if !quota::is_demo_mode() {
+                if self.close_to_tray {
+                    crate::core::services::tray::hide_main_window();
+                } else {
+                    crate::core::services::tray::shutdown();
+                    window.remove_window();
+                }
+            }
             return;
         }
         if self.page == NavPage::Cli && self.cli_modal_open() {
-            if event.keystroke.key == "escape" { self.close_cli(cx); }
             return;
         }
-        if self.page == NavPage::Schedule && self.schedule.confirming.is_some() {
-            if event.keystroke.key == "escape" {
-                self.schedule.confirming=None;
-                cx.notify();
-            }
-            return;
-        }
-        if self.page == NavPage::Schedule && self.schedule.editing {
-            if event.keystroke.key == "escape" {
-                self.close_picker_or_editor(cx);
-            }
+        if self.page == NavPage::Schedule
+            && (self.schedule.confirming.is_some() || self.schedule.editing)
+        {
             return;
         }
         if !(event.keystroke.modifiers.control || event.keystroke.modifiers.platform) {
@@ -760,6 +791,7 @@ impl Render for CodeShiftApp {
         };
 
         h_flex()
+            .track_focus(&self.focus_handle)
             .relative()
             .size_full()
             .font(palette::ui_font())
