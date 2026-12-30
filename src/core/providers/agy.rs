@@ -10,9 +10,16 @@ use std::{
     io::Read,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageStatus {
+    Ready(Vec<QuotaWindow>),
+    NotSignedIn,
+    Error(String),
+}
 
 pub fn default_dir() -> Result<PathBuf> {
     Ok(dirs::home_dir()
@@ -64,26 +71,44 @@ pub fn inspect() -> Result<String> {
     );
     Ok(v)
 }
-fn capture(mut cmd: Command, secs: u64) -> Result<Vec<u8>> {
+pub fn is_not_signed_in(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("please sign in")
+        || lower.contains("not signed in")
+        || lower.contains("not logged into")
+        || lower.contains("without arguments to sign in")
+}
+struct Captured {
+    success: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+fn capture_output(mut cmd: Command, secs: u64) -> Result<Captured> {
     let mut child = cmd
         .creation_flags(0x08000000)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    let pipe = child.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let out_pipe = child.stdout.take().unwrap();
+    let err_pipe = child.stderr.take().unwrap();
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = vec![];
-        let _ = pipe.take(2_000_000).read_to_end(&mut buf);
-        let _ = tx.send(buf);
+        let _ = out_pipe.take(2_000_000).read_to_end(&mut buf);
+        let _ = out_tx.send(buf);
+    });
+    std::thread::spawn(move || {
+        let mut buf = vec![];
+        let _ = err_pipe.take(65_536).read_to_end(&mut buf);
+        let _ = err_tx.send(buf);
     });
     let start = Instant::now();
-    loop {
+    let success = loop {
         if let Some(s) = child.try_wait()? {
-            ensure!(s.success(), "请确认登录和网络连接");
-            break;
+            break s.success();
         }
         if start.elapsed() > Duration::from_secs(secs) {
             let _ = child.kill();
@@ -91,8 +116,19 @@ fn capture(mut cmd: Command, secs: u64) -> Result<Vec<u8>> {
             bail!("agy 查询超时")
         }
         std::thread::sleep(Duration::from_millis(80));
-    }
-    Ok(rx.recv_timeout(Duration::from_secs(1))?)
+    };
+    let stdout = out_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+    let stderr = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+    Ok(Captured {
+        success,
+        stdout,
+        stderr,
+    })
+}
+fn capture(cmd: Command, secs: u64) -> Result<Vec<u8>> {
+    let out = capture_output(cmd, secs)?;
+    ensure!(out.success, "请确认登录和网络连接");
+    Ok(out.stdout)
 }
 #[derive(Clone)]
 pub struct Profile {
@@ -141,12 +177,40 @@ impl Profile {
             .spawn()?;
         Ok(())
     }
-    pub fn usage(&self) -> Result<Vec<QuotaWindow>> {
+    pub fn login(&self) -> Result<Child> {
         let mut cmd = Command::new(binary()?);
         self.configure(&mut cmd)?;
+        Ok(cmd
+            .arg("login")
+            .current_dir(dirs::home_dir().context("主目录不可用")?)
+            .creation_flags(0x10)
+            .spawn()?)
+    }
+    pub fn usage(&self) -> UsageStatus {
+        let mut cmd = match binary() {
+            Ok(bin) => Command::new(bin),
+            Err(e) => return UsageStatus::Error(e.to_string()),
+        };
+        if let Err(e) = self.configure(&mut cmd) {
+            return UsageStatus::Error(e.to_string());
+        }
         cmd.env("AGY_CLI_NONINTERACTIVE_HEADLESS", "1")
             .args(["usage", "--json"]);
-        parse_usage(&capture(cmd, 30)?)
+        let captured = match capture_output(cmd, 30) {
+            Ok(c) => c,
+            Err(e) => return UsageStatus::Error(e.to_string()),
+        };
+        if !captured.success {
+            let stderr = String::from_utf8_lossy(&captured.stderr);
+            if is_not_signed_in(&stderr) {
+                return UsageStatus::NotSignedIn;
+            }
+            return UsageStatus::Error("网络或服务异常，请重试".into());
+        }
+        match parse_usage(&captured.stdout) {
+            Ok(windows) => UsageStatus::Ready(windows),
+            Err(e) => UsageStatus::Error(e.to_string()),
+        }
     }
 }
 fn parse_usage(bytes: &[u8]) -> Result<Vec<QuotaWindow>> {
@@ -251,6 +315,14 @@ mod tests {
         assert!(windows[0].reset_at.is_some());
         assert_eq!(windows[1].remaining_pct, 0);
         assert!(parse_usage(b"{}").is_err());
+        assert!(is_not_signed_in(
+            "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in."
+        ));
+        assert!(is_not_signed_in(
+            "Error: not signed in; run 'agy.exe login' to sign in"
+        ));
+        assert!(is_not_signed_in("You are not logged into Antigravity."));
+        assert!(!is_not_signed_in("dial tcp 142.250.1.1:443: i/o timeout"));
         Ok(())
     }
     #[test]

@@ -5,12 +5,13 @@ use chrono::{Datelike, Local, NaiveDate, TimeDelta};
 pub(crate) struct SchedulePage {
     provider: AgentProvider,
     sessions: Vec<Session>,
+    selected_project: Option<String>,
     selection: Option<Session>,
     pub(crate) search: Entity<InputState>,
     date: Entity<InputState>,
     time: Entity<InputState>,
     pub(crate) editing: bool,
-    choosing: bool,
+    pub(crate) choosing: bool,
     history: bool,
     expanded: Option<i64>,
     pub(crate) confirming: Option<Job>,
@@ -37,7 +38,7 @@ fn later(minutes: i64) -> String {
 impl SchedulePage {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<CodeShiftApp>) -> Self {
         let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索会话标题、目录或 ID"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索项目或会话"));
         let sub = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.schedule.search_revision += 1;
@@ -61,6 +62,7 @@ impl SchedulePage {
             date: cx.new(|cx| InputState::new(window, cx).default_value(initial[..10].to_string())),
             provider: AgentProvider::Codex,
             sessions: vec![],
+            selected_project: None,
             selection: None,
             search,
             time: cx.new(|cx| InputState::new(window, cx).default_value(initial[11..].to_string())),
@@ -108,6 +110,7 @@ impl CodeShiftApp {
         let agent = page.provider;
         let profiles=crate::agy::profiles(&self.db);
         page.sessions.clear();
+        page.selected_project = None;
         page.selection = None;
         page.message = "正在读取本机会话…".into();
         cx.notify();
@@ -160,6 +163,7 @@ impl CodeShiftApp {
             Ok(()) => {
                 page.error.clear();
                 page.editing = false;
+                page.selected_project = None;
                 page.selection = None;
                 page.history = false;
                 page.filter.update(cx, |s, cx| s.set_value("", window, cx));
@@ -173,35 +177,6 @@ impl CodeShiftApp {
             Err(e) => page.error = e.to_string(),
         }
         cx.notify();
-    }
-
-    pub(crate) fn schedule_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette();
-        let active = self.page == NavPage::Schedule;
-        h_flex()
-            .id("nav-schedule")
-            .w_full()
-            .h(px(40.))
-            .px_2p5()
-            .gap_2p5()
-            .items_center()
-            .rounded(px(9.))
-            .cursor_pointer()
-            .text_size(px(type_scale::NAV))
-            .text_color(p.label_primary)
-            .when(active, |e| {
-                e.bg(p.system_blue_soft_bg)
-                    .text_color(p.system_blue_soft_text)
-                    .font_semibold()
-            })
-            .when(!active, |e| e.hover(move |s| s.bg(p.nav_hover_bg)))
-            .child(
-                Icon::new(LucideIcon::Calendar)
-                    .size(px(type_scale::NAV_ICON))
-                    .text_color(p.system_blue_soft_text),
-            )
-            .ui_text("定时任务")
-            .on_click(cx.listener(|this, _, _, cx| this.set_page(NavPage::Schedule, cx)))
     }
 
     pub(crate) fn show_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -499,23 +474,6 @@ impl CodeShiftApp {
         }
         let weekdays = ["一", "二", "三", "四", "五", "六", "日"];
         let focused = page.selected_day.unwrap_or(today);
-        let subtitle = if page.selected_day.is_some() || page.week_offset == 0 {
-            format!(
-                "{}月{}日  周{}",
-                focused.month(),
-                focused.day(),
-                weekdays[focused.weekday().num_days_from_monday() as usize]
-            )
-        } else {
-            let end = monday + TimeDelta::days(6);
-            format!(
-                "{}月{}日 – {}月{}日",
-                monday.month(),
-                monday.day(),
-                end.month(),
-                end.day()
-            )
-        };
         let arrow = |step: i64, cx: &mut Context<Self>| {
             div()
                 .id(if step < 0 { "prev-week" } else { "next-week" })
@@ -652,7 +610,7 @@ impl CodeShiftApp {
             .w_full()
             .h_full()
             .px(px(if compact { 22. } else { 28. }))
-            .pt_3()
+            .pt_4()
             .pb_4()
             .child(
                 h_flex()
@@ -660,25 +618,11 @@ impl CodeShiftApp {
                     .gap_3()
                     .pb_5()
                     .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_size(px(type_scale::PAGE_TITLE)).font_semibold().ui_text("定时任务"))
-                            .child(div().text_color(p.label_secondary).child(subtitle)),
+                        div()
+                            .text_size(px(type_scale::PAGE_TITLE))
+                            .font_bold()
+                            .ui_text("定时任务"),
                     )
-                    .when(page.selected_day.is_some() || page.week_offset != 0, |e| {
-                        e.child(
-                            div()
-                                .id("all-days")
-                                .cursor_pointer()
-                                .text_color(accent)
-                                .ui_text("全部日期")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.schedule.selected_day = None;
-                                    this.schedule.week_offset = 0;
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .child(div().flex_1())
                     .child(
                         h_flex()
@@ -932,122 +876,247 @@ impl CodeShiftApp {
         let modal_h = (height - 36.).min(620.);
         let pad = if compact { 16. } else { 24. };
         let gap = if compact { 9. } else { 15. };
-        let row_height = if compact { 50. } else { 58. };
-        let mut rows = Vec::new();
+        let session_row_h = if compact { 44. } else { 48. };
+        let mut project_rows = Vec::new();
+        let mut session_rows = Vec::new();
+        let mut has_any_match = false;
         if page.choosing {
             let query = page.search.read(cx).value().trim().to_lowercase();
-
+            let terms: Vec<&str> = query.split_whitespace().collect();
             let is_selected = |s: &Session| page.selection.as_ref().is_some_and(|v| v.id == s.id);
-            let mut matches: Vec<_> = page
-                .sessions
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| {
-                    if query.is_empty() {
-                        return true;
-                    }
-                    let text = format!("{} {} {}", s.title, s.cwd, s.id).to_lowercase();
-                    query.split_whitespace().all(|term| text.contains(term))
-                })
-                .collect();
-            if let Some(index) = matches.iter().position(|(_, s)| is_selected(s)) {
-                matches[..=index].rotate_right(1);
+
+            struct ProjectGroup<'a> {
+                key: String,
+                cwd: &'a str,
+                label: String,
+                sessions: Vec<(usize, &'a Session)>,
             }
-            for (i, s) in matches {
-                let selected = is_selected(s);
-                let session = s.clone();
-                let folder = std::path::Path::new(&s.cwd)
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .unwrap_or(&s.cwd);
-                let short_id = session_suffix(s);
-                let updated = s
-                    .updated
-                    .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
-                    .map(|t| {
-                        let t = t.with_timezone(&Local);
-                        match (Local::now().date_naive() - t.date_naive()).num_days() {
-                            0 => t.format("%H:%M").to_string(),
-                            1 => "昨天".to_owned(),
-                            _ => t.format("%Y/%m/%d").to_string(),
-                        }
-                    })
-                    .unwrap_or_default();
-                rows.push(
+            let mut groups: Vec<ProjectGroup<'_>> = Vec::new();
+            let mut index_by_key: HashMap<String, usize> = HashMap::new();
+            for (idx, s) in page.sessions.iter().enumerate() {
+                let key = project_key(&s.cwd);
+                if let Some(&pos) = index_by_key.get(&key) {
+                    groups[pos].sessions.push((idx, s));
+                } else {
+                    let pos = groups.len();
+                    index_by_key.insert(key.clone(), pos);
+                    groups.push(ProjectGroup {
+                        key,
+                        cwd: &s.cwd,
+                        label: folder_name(&s.cwd),
+                        sessions: vec![(idx, s)],
+                    });
+                }
+            }
+            // Disambiguate duplicate folder basenames with parent folder name.
+            let mut label_counts: HashMap<String, usize> = HashMap::new();
+            for g in &groups {
+                *label_counts.entry(g.label.to_lowercase()).or_insert(0) += 1;
+            }
+            for g in &mut groups {
+                if label_counts.get(&g.label.to_lowercase()).copied().unwrap_or(0) > 1 {
+                    g.label = disambiguated_folder_name(g.cwd);
+                }
+            }
+
+            // Apply search filter across project names and session titles.
+            let mut filtered_groups: Vec<ProjectGroup<'_>> = Vec::new();
+            for mut g in groups {
+                if terms.is_empty() {
+                    filtered_groups.push(g);
+                    continue;
+                }
+                let proj_haystack = format!("{} {}", g.label, g.cwd).to_lowercase();
+                let proj_matches = terms.iter().all(|t| proj_haystack.contains(t));
+                if proj_matches {
+                    filtered_groups.push(g);
+                } else {
+                    g.sessions.retain(|(_, s)| {
+                        let text = format!("{} {} {}", s.title, s.cwd, s.id).to_lowercase();
+                        terms.iter().all(|t| text.contains(t))
+                    });
+                    if !g.sessions.is_empty() {
+                        filtered_groups.push(g);
+                    }
+                }
+            }
+
+            let active_key = page
+                .selected_project
+                .as_ref()
+                .filter(|k| filtered_groups.iter().any(|g| &g.key == *k))
+                .cloned()
+                .or_else(|| {
+                    page.selection
+                        .as_ref()
+                        .map(|s| project_key(&s.cwd))
+                        .filter(|k| filtered_groups.iter().any(|g| &g.key == k))
+                })
+                .or_else(|| filtered_groups.first().map(|g| g.key.clone()));
+
+            has_any_match = !filtered_groups.is_empty();
+
+            for (p_idx, g) in filtered_groups.iter().enumerate() {
+                let is_proj_active = active_key.as_deref() == Some(g.key.as_str());
+                let key_for_click = g.key.clone();
+                let count = g.sessions.len();
+                project_rows.push(
                     h_flex()
-                        .id(("session", i))
+                        .id(("proj", p_idx))
                         .w_full()
                         .min_w_0()
                         .flex_shrink_0()
-                        .h(px(row_height))
-                        .items_center()
+                        .h(px(38.))
+                        .px_2p5()
                         .gap_2()
-                        .px_3()
+                        .items_center()
                         .rounded(px(7.))
                         .cursor_pointer()
-                        .when(selected, |e| e.bg(p.system_blue_soft_bg))
-                        .when(!selected, |e| e.hover(move |s| s.bg(p.nav_hover_bg)))
+                        .when(is_proj_active, |e| e.bg(p.system_blue_soft_bg))
+                        .when(!is_proj_active, |e| e.hover(move |s| s.bg(p.nav_hover_bg)))
+                        .child(
+                            Icon::new(LucideIcon::Folder)
+                                .size(px(14.))
+                                .text_color(if is_proj_active {
+                                    accent
+                                } else {
+                                    p.label_tertiary
+                                }),
+                        )
                         .child(
                             div()
-                                .size(px(30.))
-                                .rounded(px(8.))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(if selected { p.group_bg } else { p.system_blue_soft_bg })
-                                .child(
-                                    Icon::new(LucideIcon::MessageSquare)
-                                        .size(px(15.))
-                                        .text_color(accent),
-                                ),
-                        )
-                        .child(
-                            v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .font_semibold()
-                                        .truncate()
-                                        .when(selected, |e| e.text_color(p.system_blue_soft_text))
-                                        .ui_text(s.title.clone()),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .text_size(px(type_scale::CAPTION))
-                                        .text_color(p.label_tertiary)
-                                        .child(Icon::new(LucideIcon::Folder).size(px(12.)))
-                                        .child(div().min_w_0().truncate().child(folder.to_string()))
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(px(type_scale::BADGE))
-                                                .child(format!("·  {short_id}")),
-                                        ),
-                                ),
+                                .truncate()
+                                .text_size(px(type_scale::BODY))
+                                .when(is_proj_active, |e| {
+                                    e.font_semibold().text_color(p.system_blue_soft_text)
+                                })
+                                .when(!is_proj_active, |e| {
+                                    e.font_medium().text_color(p.label_primary)
+                                })
+                                .ui_text(g.label.clone()),
                         )
-                        .when(!selected, |e| {
-                            e.child(div().text_size(px(type_scale::CAPTION)).text_color(p.label_tertiary).child(updated))
-                        })
-                        .when(selected, |e| {
-                            e.child(
-                                Icon::new(IconName::Check)
-                                    .size(px(15.))
-                                    .text_color(p.system_blue_soft_text),
-                            )
-                        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(type_scale::BADGE))
+                                .text_color(if is_proj_active {
+                                    p.system_blue_soft_text
+                                } else {
+                                    p.label_tertiary
+                                })
+                                .child(count.to_string()),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.schedule.selection = Some(session.clone());
-                            this.schedule.choosing = false;
-                            this.schedule.error.clear();
+                            this.schedule.selected_project = Some(key_for_click.clone());
                             cx.notify();
                         }))
                         .into_any_element(),
                 );
+            }
+
+            if let Some(active_group) = filtered_groups
+                .into_iter()
+                .find(|g| active_key.as_deref() == Some(g.key.as_str()))
+            {
+                let mut sessions = active_group.sessions;
+                if let Some(index) = sessions.iter().position(|(_, s)| is_selected(s)) {
+                    sessions[..=index].rotate_right(1);
+                }
+                for (i, s) in sessions {
+                    let selected = is_selected(s);
+                    let session = s.clone();
+                    let proj_key_for_click = project_key(&s.cwd);
+                    let updated = s
+                        .updated
+                        .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                        .map(|t| {
+                            let t = t.with_timezone(&Local);
+                            match (Local::now().date_naive() - t.date_naive()).num_days() {
+                                0 => t.format("%H:%M").to_string(),
+                                1 => "昨天".to_owned(),
+                                _ => t.format("%Y/%m/%d").to_string(),
+                            }
+                        })
+                        .unwrap_or_default();
+                    session_rows.push(
+                        h_flex()
+                            .id(("session", i))
+                            .w_full()
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .h(px(session_row_h))
+                            .items_center()
+                            .gap_2p5()
+                            .px_2p5()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .when(selected, |e| e.bg(p.system_blue_soft_bg))
+                            .when(!selected, |e| e.hover(move |s| s.bg(p.nav_hover_bg)))
+                            .child(
+                                div()
+                                    .size(px(28.))
+                                    .rounded(px(8.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(if selected {
+                                        p.group_bg
+                                    } else {
+                                        p.system_blue_soft_bg
+                                    })
+                                    .border_1()
+                                    .border_color(if selected {
+                                        p.nav_selected_border
+                                    } else {
+                                        rgba(0x00000000).into()
+                                    })
+                                    .child(
+                                        Icon::default()
+                                            .path("icons/session-chat.svg")
+                                            .size(px(14.))
+                                            .text_color(accent),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(selected, |e| {
+                                        e.font_semibold().text_color(p.system_blue_soft_text)
+                                    })
+                                    .when(!selected, |e| e.font_medium())
+                                    .ui_text(s.title.clone()),
+                            )
+                            .when(!selected, |e| {
+                                e.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(type_scale::CAPTION))
+                                        .text_color(p.label_tertiary)
+                                        .child(updated),
+                                )
+                            })
+                            .when(selected, |e| {
+                                e.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(15.))
+                                        .text_color(p.system_blue_soft_text),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.schedule.selected_project = Some(proj_key_for_click.clone());
+                                this.schedule.selection = Some(session.clone());
+                                this.schedule.choosing = false;
+                                this.schedule.error.clear();
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                }
             }
         }
         let mut tabs = h_flex().w_full().items_center().gap_1().p(px(3.)).rounded(px(10.)).bg(p.segmented_trough);
@@ -1072,14 +1141,18 @@ impl CodeShiftApp {
                     })
                     .when(!active, |e| e.hover(move |s| s.bg(p.row_hover_bg)))
                     .child(
-                        Icon::default()
-                            .path(agent_logo_path(agent))
+                        div()
                             .size(px(21.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .text_color(match agent {
                                 AgentProvider::Codex => p.icon_codex_fg,
                                 AgentProvider::ClaudeCode => p.icon_claude_fg,
-                                AgentProvider::OpenCode => p.icon_opencode_fg,AgentProvider::Agy=>p.system_blue_soft_text,
-                            }),
+                                AgentProvider::OpenCode => p.icon_opencode_fg,
+                                AgentProvider::Agy => p.system_blue_soft_text,
+                            })
+                            .child(render_agent_logo(agent, 21., p.is_dark)),
                     )
                     .child(if agent==AgentProvider::Agy {"agy"} else {agent.display_name()})
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1090,31 +1163,6 @@ impl CodeShiftApp {
                             .update(cx, |s, cx| s.set_value("", window, cx));
                         this.schedule.error.clear();
                         this.load_sessions(cx);
-                    })),
-            );
-        }
-        let mut presets = h_flex().gap_2().text_size(px(type_scale::CAPTION)).text_color(p.label_secondary);
-        for (n, label) in [(10, "10 分钟后"), (30, "30 分钟后"), (60, "1 小时后")] {
-            presets = presets.child(
-                div()
-                    .id(label)
-                    .cursor_pointer()
-                    .rounded(px(6.))
-                    .px_2p5()
-                    .py_1()
-                    .bg(p.secondary_fill)
-                    .hover(move |e| e.bg(p.secondary_fill_hover))
-                    .ui_text(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let t = later(n);
-                        this.schedule
-                            .date
-                            .update(cx, |s, cx| s.set_value(t[..10].to_string(), window, cx));
-                        this.schedule
-                            .time
-                            .update(cx, |s, cx| s.set_value(t[11..].to_string(), window, cx));
-                        this.schedule.error.clear();
-                        cx.notify();
                     })),
             );
         }
@@ -1130,7 +1178,7 @@ impl CodeShiftApp {
                     .id("pick-session")
                     .h(px(if compact { 40. } else { 48. }))
                     .w_full()
-                    .px_3()
+                    .px_2p5()
                     .items_center()
                     .gap_2p5()
                     .border_1()
@@ -1139,13 +1187,24 @@ impl CodeShiftApp {
                     } else {
                         p.input_border
                     })
-                    .rounded(px(8.))
+                    .rounded(px(9.))
                     .cursor_pointer()
                     .hover(move |e| e.bg(p.row_hover_bg))
                     .child(
-                        Icon::new(LucideIcon::MessageSquare)
-                            .size(px(17.))
-                            .text_color(p.label_secondary),
+                        div()
+                            .size(px(28.))
+                            .rounded(px(7.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(p.system_blue_soft_bg)
+                            .child(
+                                Icon::default()
+                                    .path("icons/session-chat.svg")
+                                    .size(px(15.))
+                                    .text_color(accent),
+                            ),
                     )
                     .child(div().flex_1().min_w_0().child(
                         if let Some(s) = page.selection.as_ref() {
@@ -1156,7 +1215,7 @@ impl CodeShiftApp {
                                         .truncate()
                                         .text_size(px(type_scale::BADGE))
                                         .text_color(p.label_tertiary)
-                                        .child(format!("{}   ·   {}", s.cwd, session_suffix(s))),
+                                        .child(folder_name(&s.cwd)),
                                 )
                                 .into_any_element()
                         } else {
@@ -1227,18 +1286,7 @@ impl CodeShiftApp {
                     })),
             );
         let when = section()
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(label("执行时间"))
-                    .child(
-                        div()
-                            .text_size(px(type_scale::CAPTION))
-                            .text_color(p.label_tertiary)
-                            .ui_text("本地时间"),
-                    ),
-            )
+            .child(label("执行时间"))
             .child(
                 h_flex()
                     .gap_3()
@@ -1251,8 +1299,7 @@ impl CodeShiftApp {
                     .child(div().flex_1().child(
                         Input::new(&page.time).prefix(Icon::new(LucideIcon::Clock).size(px(16.))),
                     )),
-            )
-            .child(presets);
+            );
         let footer = h_flex()
             .flex_shrink_0()
             .items_center()
@@ -1265,18 +1312,8 @@ impl CodeShiftApp {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(type_scale::CAPTION))
-                    .text_color(if page.error.is_empty() {
-                        p.label_secondary
-                    } else {
-                        p.system_red
-                    })
-                    .child(if !page.error.is_empty() {
-                        page.error.clone()
-                    } else if quota::is_demo_mode() {
-                        "演示模式，仅模拟执行".into()
-                    } else {
-                        "请保持应用运行，错过的任务会在下次启动时执行".into()
-                    }),
+                    .text_color(p.system_red)
+                    .child(page.error.clone()),
             )
             .child(
                 div()
@@ -1293,6 +1330,7 @@ impl CodeShiftApp {
                         let page = &mut this.schedule;
                         page.editing = false;
                         page.choosing = false;
+                        page.selected_project = None;
                         page.selection = None;
                         page.error.clear();
                         page.prompt.update(cx, |s, cx| s.set_value("", window, cx));
@@ -1375,47 +1413,53 @@ impl CodeShiftApp {
                         .shadow(p.group_shadow())
                         .occlude()
                         .p_2()
-                        .gap_1()
+                        .gap_2()
                         .child(
                             Input::new(&page.search)
                                 .cleanable(true)
                                 .prefix(Icon::new(IconName::Search).size(px(15.))),
                         )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .px_2()
-                                .py_1()
-                                .text_size(px(type_scale::CAPTION))
-                                .text_color(p.label_tertiary)
-                                .ui_text(if page.search.read(cx).value().trim().is_empty() {
-                                    "最近会话"
-                                } else {
-                                    "搜索结果"
-                                })
-                                .child(if rows.len() > 3 {
-                                    format!("共 {} 个会话 · 滚动查看更多", rows.len())
-                                } else {
-                                    format!("{} 个会话", rows.len())
-                                }),
-                        )
-                        .child(
+                        .child(if !has_any_match {
                             div()
-                                .id(("sessions", page.search_revision))
-                                .h(px(rows.len().clamp(1, 3) as f32 * row_height))
-                                .overflow_y_scroll()
-                                .when(rows.is_empty(), |e| {
-                                    e.child(div().p_4().text_color(p.label_secondary).ui_text(
-                                        if page.message.is_empty() {
-                                            "没有匹配的会话，试试项目名或会话 ID".to_string()
-                                        } else {
-                                            page.message.clone()
-                                        },
-                                    ))
+                                .p_4()
+                                .text_color(p.label_secondary)
+                                .ui_text(if page.message.is_empty() {
+                                    "没有匹配的项目或会话".to_string()
+                                } else {
+                                    page.message.clone()
                                 })
-                                .children(rows),
-                        ),
+                                .into_any_element()
+                        } else {
+                            let list_h = if compact { 176. } else { 232. };
+                            h_flex()
+                                .w_full()
+                                .h(px(list_h))
+                                .gap_2()
+                                .child(
+                                    v_flex()
+                                        .id(("projects", page.search_revision))
+                                        .w(px(176.))
+                                        .flex_shrink_0()
+                                        .h_full()
+                                        .pr_2()
+                                        .gap(px(2.))
+                                        .border_r_1()
+                                        .border_color(p.hairline)
+                                        .overflow_y_scroll()
+                                        .children(project_rows),
+                                )
+                                .child(
+                                    v_flex()
+                                        .id(("sessions", page.search_revision))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .gap(px(2.))
+                                        .overflow_y_scroll()
+                                        .children(session_rows),
+                                )
+                                .into_any_element()
+                        }),
                 )
             });
         div()
@@ -1439,4 +1483,33 @@ impl CodeShiftApp {
 fn session_suffix(s: &Session) -> String {
     let start = s.id.char_indices().rev().nth(7).map_or(0, |(i, _)| i);
     s.id[start..].to_owned()
+}
+
+fn project_key(cwd: &str) -> String {
+    cwd.trim_end_matches(['\\', '/']).to_ascii_lowercase()
+}
+
+fn folder_name(cwd: &str) -> String {
+    let trimmed = cwd.trim_end_matches(['\\', '/']);
+    std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|v| v.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_owned()
+}
+
+fn disambiguated_folder_name(cwd: &str) -> String {
+    let trimmed = cwd.trim_end_matches(['\\', '/']);
+    let path = std::path::Path::new(trimmed);
+    let name = folder_name(trimmed);
+    match path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|v| v.to_str())
+        .filter(|s| !s.is_empty())
+    {
+        Some(parent) => format!("{parent}/{name}"),
+        None => name,
+    }
 }

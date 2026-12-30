@@ -198,34 +198,6 @@ impl CodeShiftApp {
         })
         .detach();
     }
-    pub(crate) fn trigger_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette();
-        h_flex()
-            .id("nav-trigger")
-            .h(px(40.))
-            .px_2p5()
-            .gap_2p5()
-            .items_center()
-            .rounded(px(9.))
-            .cursor_pointer()
-            .text_size(px(type_scale::NAV))
-            .text_color(p.label_primary)
-            .when(self.page == NavPage::Trigger, |e| {
-                e.bg(p.system_blue_soft_bg)
-                    .text_color(p.system_blue_soft_text)
-                    .font_semibold()
-            })
-            .when(self.page != NavPage::Trigger, |e| {
-                e.hover(move |e| e.bg(p.nav_hover_bg))
-            })
-            .child(
-                Icon::new(LucideIcon::Clock)
-                    .size(px(type_scale::NAV_ICON))
-                    .text_color(p.system_blue_soft_text),
-            )
-            .ui_text("定时触发")
-            .on_click(cx.listener(|this, _, _, cx| this.set_page(NavPage::Trigger, cx)))
-    }
     pub(crate) fn render_trigger(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let m = self.trigger.minute;
@@ -481,25 +453,10 @@ impl CodeShiftApp {
             .text_size(px(type_scale::BODY))
             .text_color(p.label_primary)
             .child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        h_flex()
-                            .size(px(34.))
-                            .rounded(px(9.))
-                            .items_center()
-                            .justify_center()
-                            .bg(p.accent_fill)
-                            .text_color(rgb(0xffffff))
-                            .child(Icon::new(LucideIcon::Clock).size(px(20.))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(type_scale::PAGE_TITLE))
-                            .font_semibold()
-                            .ui_text("定时触发"),
-                    ),
+                div()
+                    .text_size(px(type_scale::PAGE_TITLE))
+                    .font_bold()
+                    .ui_text("每日触发"),
             )
             .child(
                 v_flex()

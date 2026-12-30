@@ -42,6 +42,8 @@ pub const LOGO_APP: &str = "icons/brand-codeshift.svg";
 pub const LOGO_CODEX: &str = "icons/brand-codex.svg";
 pub const LOGO_CLAUDE_CODE: &str = "icons/brand-claude-code.svg";
 pub const LOGO_OPENCODE: &str = "icons/brand-opencode.svg";
+pub const LOGO_OPENCODE_DARK: &str = "icons/brand-opencode-dark.svg";
+pub const LOGO_AGY: &str = "icons/brand-antigravity.png";
 pub const LOGO_2FA: &str = "icons/brand-2fa.svg";
 pub const LOGO_APIKEY: &str = "icons/brand-apikey.svg";
 
@@ -54,8 +56,15 @@ const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
         "icons/storage-folder.svg",
         include_bytes!("../assets/icons/storage-folder.svg"),
     ),
-    ("icons/agy.svg", include_bytes!("../assets/icons/agy.svg")),
+    (
+        LOGO_AGY,
+        include_bytes!("../assets/icons/brand-antigravity.png"),
+    ),
     ("icons/cli.svg", include_bytes!("../assets/icons/cli.svg")),
+    (
+        "icons/session-chat.svg",
+        include_bytes!("../assets/icons/session-chat.svg"),
+    ),
     (
         LOGO_APP,
         include_bytes!("../assets/icons/brand-codeshift.svg"),
@@ -71,6 +80,10 @@ const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
     (
         LOGO_OPENCODE,
         include_bytes!("../assets/icons/brand-opencode.svg"),
+    ),
+    (
+        LOGO_OPENCODE_DARK,
+        include_bytes!("../assets/icons/brand-opencode-dark.svg"),
     ),
     (LOGO_2FA, include_bytes!("../assets/icons/brand-2fa.svg")),
     (

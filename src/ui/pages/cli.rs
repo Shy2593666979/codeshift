@@ -4,7 +4,7 @@ use crate::cli;
 pub(crate) struct Page {
     pub(crate) agent: AgentProvider,
     input: Entity<InputState>,
-    commands: Vec<(String, i64)>,
+    pub(crate) commands: Vec<(String, i64)>,
     editing: bool,
     old: Option<String>,
     pub(crate) selected: Option<i64>,
@@ -153,43 +153,6 @@ impl CodeShiftApp {
             });
         })
         .detach()
-    }
-    pub(crate) fn cli_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette();
-        h_flex()
-            .id("cli-nav")
-            .h(px(40.))
-            .px_2p5()
-            .gap_2p5()
-            .items_center()
-            .rounded(px(9.))
-            .cursor_pointer()
-            .text_size(px(type_scale::NAV))
-            .text_color(p.label_primary)
-            .when(self.page == NavPage::Cli, |e| {
-                e.bg(p.system_blue_soft_bg)
-                    .text_color(p.system_blue_soft_text)
-                    .font_semibold()
-            })
-            .when(self.page != NavPage::Cli, |e| {
-                e.hover(move |s| s.bg(p.nav_hover_bg))
-            })
-            .child(
-                Icon::default()
-                    .path("icons/cli.svg")
-                    .size(px(type_scale::NAV_ICON))
-                    .text_color(p.system_blue_soft_text),
-            )
-            .ui_text("CLI 命令")
-            .when(!self.cli.commands.is_empty(), |el| {
-                el.child(div().flex_1()).child(
-                    div()
-                        .text_size(px(type_scale::CAPTION))
-                        .text_color(p.label_tertiary)
-                        .child(self.cli.commands.len().to_string()),
-                )
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.set_page(NavPage::Cli, cx)))
     }
     pub(crate) fn cli_modal_open(&self) -> bool {
         self.cli.editing || self.cli.deleting.is_some()
@@ -534,7 +497,12 @@ impl CodeShiftApp {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child(div().text_size(px(type_scale::PAGE_TITLE)).font_semibold().ui_text("CLI 命令"))
+                            .child(
+                                div()
+                                    .text_size(px(type_scale::PAGE_TITLE))
+                                    .font_bold()
+                                    .ui_text("CLI 命令"),
+                            )
                             .child(
                                 div()
                                     .text_color(p.label_secondary)
@@ -567,7 +535,7 @@ impl CodeShiftApp {
                     .when(agent == page.agent, |e| {
                         e.bg(p.group_bg).shadow(p.thumb_shadow()).font_semibold()
                     })
-                    .child(Icon::default().path(agent_logo_path(agent)).size(px(16.)))
+                    .child(render_agent_logo(agent, 17., p.is_dark))
                     .child(agent.display_name())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.cli.busy {

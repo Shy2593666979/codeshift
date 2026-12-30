@@ -1,7 +1,7 @@
 use crate::ui::app::*;
 
 impl CodeShiftApp {
-    fn render_filter_pill(
+    pub(crate) fn render_filter_pill(
         &self,
         id: &'static str,
         label: &'static str,
@@ -533,11 +533,32 @@ impl CodeShiftApp {
 
 }
 
-pub(crate) fn agent_logo_path(agent: AgentProvider) -> &'static str {
+pub(crate) fn render_agent_logo(
+    agent: AgentProvider,
+    icon_size: f32,
+    is_dark: bool,
+) -> AnyElement {
     match agent {
-        AgentProvider::Codex => LOGO_CODEX,
-        AgentProvider::ClaudeCode => LOGO_CLAUDE_CODE,
-        AgentProvider::OpenCode => LOGO_OPENCODE,AgentProvider::Agy=>"icons/agy.svg",
+        AgentProvider::Codex => Icon::default()
+            .path(LOGO_CODEX)
+            .size(px(icon_size))
+            .into_any_element(),
+        AgentProvider::Agy => img(LOGO_AGY)
+            .size(px(icon_size))
+            .flex_shrink_0()
+            .into_any_element(),
+        AgentProvider::OpenCode => img(if is_dark {
+            LOGO_OPENCODE_DARK
+        } else {
+            LOGO_OPENCODE
+        })
+        .size(px(icon_size))
+        .flex_shrink_0()
+        .into_any_element(),
+        AgentProvider::ClaudeCode => Icon::default()
+            .path(LOGO_CLAUDE_CODE)
+            .size(px(icon_size))
+            .into_any_element(),
     }
 }
 
@@ -547,22 +568,48 @@ pub(crate) fn render_agent_solid_badge(
     icon_size: f32,
     p: &ApplePalette,
 ) -> Div {
-    let bg = match agent {
-        AgentProvider::Codex => p.icon_codex_bg,
-        AgentProvider::ClaudeCode => p.icon_claude_bg,
-        AgentProvider::Agy=>rgb(0x4285ee).into(),AgentProvider::OpenCode => p.icon_opencode_bg,
-    };
     let radius = (box_size * 0.26).clamp(6., 11.);
-    div()
-        .size(px(box_size))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius))
-        .bg(bg)
-        .text_color(rgb(0xFFFFFF))
-        .child(Icon::default().path(agent_logo_path(agent)).size(px(icon_size)))
+    match agent {
+        AgentProvider::Codex => div()
+            .size(px(box_size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .bg(p.group_bg)
+            .border_1()
+            .border_color(p.group_border)
+            .text_color(p.icon_codex_fg)
+            .child(render_agent_logo(agent, (icon_size + 1.).min(box_size - 10.), p.is_dark)),
+        AgentProvider::Agy | AgentProvider::OpenCode => {
+            let size = match agent {
+                AgentProvider::OpenCode => icon_size.min(box_size - 12.),
+                _ => (icon_size + 3.).min(box_size - 8.),
+            };
+            div()
+                .size(px(box_size))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius))
+                .bg(p.group_bg)
+                .border_1()
+                .border_color(p.group_border)
+                .child(render_agent_logo(agent, size, p.is_dark))
+        }
+        AgentProvider::ClaudeCode => div()
+            .size(px(box_size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .bg(p.icon_claude_bg)
+            .text_color(rgb(0xFFFFFF))
+            .child(render_agent_logo(agent, icon_size, p.is_dark)),
+    }
 }
 
 pub(crate) fn render_agent_soft_badge(
@@ -571,22 +618,48 @@ pub(crate) fn render_agent_soft_badge(
     icon_size: f32,
     p: &ApplePalette,
 ) -> Div {
-    let (bg, fg) = match agent {
-        AgentProvider::Codex => (p.icon_codex_soft_bg, p.icon_codex_fg),
-        AgentProvider::ClaudeCode => (p.icon_claude_soft_bg, p.icon_claude_fg),
-        AgentProvider::Agy=>(p.system_blue_soft_bg,p.system_blue_soft_text),AgentProvider::OpenCode => (p.icon_opencode_soft_bg, p.icon_opencode_fg),
-    };
     let radius = (box_size * 0.26).clamp(6., 12.);
-    div()
-        .size(px(box_size))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius))
-        .bg(bg)
-        .text_color(fg)
-        .child(Icon::default().path(agent_logo_path(agent)).size(px(icon_size)))
+    match agent {
+        AgentProvider::Codex => div()
+            .size(px(box_size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .bg(p.group_bg)
+            .border_1()
+            .border_color(p.group_border)
+            .text_color(p.icon_codex_fg)
+            .child(render_agent_logo(agent, icon_size, p.is_dark)),
+        AgentProvider::Agy | AgentProvider::OpenCode => {
+            let size = match agent {
+                AgentProvider::OpenCode => icon_size.min(box_size - 12.),
+                _ => (icon_size + 2.).min(box_size - 8.),
+            };
+            div()
+                .size(px(box_size))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius))
+                .bg(p.group_bg)
+                .border_1()
+                .border_color(p.group_border)
+                .child(render_agent_logo(agent, size, p.is_dark))
+        }
+        AgentProvider::ClaudeCode => div()
+            .size(px(box_size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .bg(p.icon_claude_soft_bg)
+            .text_color(p.icon_claude_fg)
+            .child(render_agent_logo(agent, icon_size, p.is_dark)),
+    }
 }
 
 pub(crate) fn render_quota_window(window: &QuotaWindow, now_ts: i64, meter_width: f32, p: &ApplePalette) -> impl IntoElement {

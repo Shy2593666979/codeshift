@@ -69,14 +69,18 @@ impl AgentProvider {
     }
 
     pub fn filter_labels(self) -> (&'static str, &'static str) {
-        ("OAuth", "API Key")
+        match self {
+            Self::Agy => ("本机", "独立"),
+            _ => ("OAuth", "API Key"),
+        }
     }
 
     pub fn matches_primary_filter(self, auth_mode: &str) -> bool {
         match self {
             Self::Codex => auth_mode.eq_ignore_ascii_case("chatgpt") || auth_mode.eq_ignore_ascii_case("oauth"),
             Self::ClaudeCode => auth_mode.eq_ignore_ascii_case("oauth"),
-            Self::Agy=>true,Self::OpenCode => auth_mode.eq_ignore_ascii_case("oauth") || auth_mode == "混合",
+            Self::Agy => auth_mode == "本机",
+            Self::OpenCode => auth_mode.eq_ignore_ascii_case("oauth") || auth_mode == "混合",
         }
     }
 
@@ -84,7 +88,8 @@ impl AgentProvider {
         match self {
             Self::Codex => auth_mode.eq_ignore_ascii_case("api key"),
             Self::ClaudeCode => auth_mode == "API / 中转" || auth_mode.eq_ignore_ascii_case("api key"),
-            Self::Agy=>false,Self::OpenCode => auth_mode.eq_ignore_ascii_case("api key") || auth_mode == "混合",
+            Self::Agy => auth_mode == "独立",
+            Self::OpenCode => auth_mode.eq_ignore_ascii_case("api key") || auth_mode == "混合",
         }
     }
 }

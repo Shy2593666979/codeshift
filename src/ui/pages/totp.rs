@@ -446,29 +446,11 @@ impl CodeShiftApp {
                     .justify_between()
                     .gap_4()
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .size(px(34.))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(9.))
-                                    .bg(p.icon_totp_bg)
-                                    .text_color(rgb(0xFFFFFF))
-                                    .shadow(p.group_shadow())
-                                    .child(Icon::default().path(LOGO_2FA).size(px(19.))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(type_scale::PAGE_TITLE))
-                                    .font_semibold()
-                                    .text_color(p.label_primary)
-                                    .ui_text("2FA 验证码"),
-                            ),
+                        div()
+                            .text_size(px(type_scale::PAGE_TITLE))
+                            .font_bold()
+                            .text_color(p.label_primary)
+                            .ui_text("2FA 验证"),
                     )
                     .child(
                         h_flex()
@@ -588,23 +570,17 @@ impl CodeShiftApp {
     }
 }
 
-fn render_totp_brand_icon(name: &str, size: f32) -> AnyElement {
+fn render_totp_brand_icon(name: &str, size: f32, is_dark: bool) -> AnyElement {
     let lower = name.to_ascii_lowercase();
     if lower.contains("openai") || lower.contains("codex") || lower.contains("chatgpt") {
-        Icon::default()
-            .path(LOGO_CODEX)
-            .size(px(size))
-            .into_any_element()
+        render_agent_logo(AgentProvider::Codex, size, is_dark)
     } else if lower.contains("claude") || lower.contains("anthropic") {
         Icon::default()
             .path(LOGO_CLAUDE_CODE)
             .size(px(size))
             .into_any_element()
     } else if lower.contains("opencode") {
-        Icon::default()
-            .path(LOGO_OPENCODE)
-            .size(px(size))
-            .into_any_element()
+        render_agent_logo(AgentProvider::OpenCode, size, is_dark)
     } else if lower.contains("github") {
         Icon::new(IconName::Github)
             .size(px(size))
@@ -641,7 +617,7 @@ fn render_totp_badge(name: &str, p: &ApplePalette) -> AnyElement {
         .rounded(px(9.))
         .bg(bg)
         .text_color(fg)
-        .child(render_totp_brand_icon(name, icon_size))
+        .child(render_totp_brand_icon(name, icon_size, p.is_dark))
         .into_any_element()
 }
 

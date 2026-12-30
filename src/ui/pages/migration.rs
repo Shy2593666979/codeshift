@@ -22,35 +22,6 @@ pub(crate) struct Page {
 }
 
 impl CodeShiftApp {
-    pub(crate) fn migration_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette();
-        h_flex()
-            .id("migration-nav")
-            .h(px(40.))
-            .flex_shrink_0()
-            .px_2p5()
-            .gap_2p5()
-            .items_center()
-            .rounded(px(9.))
-            .cursor_pointer()
-            .text_size(px(type_scale::NAV))
-            .text_color(p.label_primary)
-            .when(self.page == NavPage::Migration, |e| {
-                e.bg(p.system_blue_soft_bg)
-                    .text_color(p.system_blue_soft_text)
-                    .font_semibold()
-            })
-            .when(self.page != NavPage::Migration, |e| {
-                e.hover(move |s| s.bg(p.nav_hover_bg))
-            })
-            .child(
-                Icon::new(LucideIcon::HardDrive)
-                    .size(px(type_scale::NAV_ICON))
-                    .text_color(p.system_blue_soft_text),
-            )
-            .ui_text("数据迁移")
-            .on_click(cx.listener(|this, _, _, cx| this.set_page(NavPage::Migration, cx)))
-    }
     pub(crate) fn scan_storage(&mut self, cx: &mut Context<Self>) {
         if self.migration.busy {
             return;
@@ -701,7 +672,12 @@ impl CodeShiftApp {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(type_scale::PAGE_TITLE)).font_semibold().ui_text("数据迁移"))
+                    .child(
+                        div()
+                            .text_size(px(type_scale::PAGE_TITLE))
+                            .font_bold()
+                            .ui_text("数据迁移"),
+                    )
                     .child(
                         div()
                             .id("scan-storage")

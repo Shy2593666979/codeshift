@@ -4,7 +4,9 @@ pub(crate) use crate::provider::{self, AgentProvider, ParsedAuthMeta, ProviderDi
 pub(crate) use crate::quota::{self, AccountQuota, QuotaWindow};
 pub(crate) use crate::totp::{self, ParsedTotpInput};
 pub(crate) use crate::ui::theme::typography::UiText;
-pub(crate) use crate::{LOGO_2FA, LOGO_CLAUDE_CODE, LOGO_CODEX, LOGO_OPENCODE};
+pub(crate) use crate::{
+    LOGO_2FA, LOGO_AGY, LOGO_CLAUDE_CODE, LOGO_CODEX, LOGO_OPENCODE, LOGO_OPENCODE_DARK,
+};
 pub(crate) use chrono::Utc;
 pub(crate) use gpui_kit::assets::IconName as LucideIcon;
 pub(crate) use gpui_kit::component::{
@@ -24,7 +26,7 @@ pub(crate) use std::rc::Rc;
 pub(crate) use std::time::{Duration, Instant};
 
 pub(crate) use crate::ui::pages::agent::{
-    agent_logo_path, clean_display_name, render_agent_soft_badge, render_agent_solid_badge,
+    clean_display_name, render_agent_logo, render_agent_soft_badge, render_agent_solid_badge,
     tier_badge_colors,
 };
 use crate::ui::pages::{agy as agy_page, cli as cli_page, migration, schedule::SchedulePage, trigger};
@@ -73,6 +75,7 @@ pub struct CodeShiftApp {
     pub(crate) migration: migration::Page,
     pub(crate) cli: cli_page::Page,
     pub(crate) agy: agy_page::Page,
+    pub(crate) sidebar: crate::ui::sidebar::SidebarState,
     pub(crate) page: NavPage,
     pub(crate) last_agent: AgentProvider,
     pub(crate) sidebar_open: bool,
@@ -195,11 +198,13 @@ impl CodeShiftApp {
             .detach();
         }
 
+        let sidebar = crate::ui::sidebar::SidebarState::load(&db);
         let mut app = Self {
             migration: migration::Page::default(),
             trigger: trigger::Page::new(&db),
             agy: agy_page::Page::new(window,cx),cli: cli_page::Page::new(&db, window, cx),
             schedule: SchedulePage::new(window, cx),
+            sidebar,
             db,
             page: start_page,
             last_agent,
@@ -296,6 +301,15 @@ impl CodeShiftApp {
             }
             "toast" => {
                 window.push_notification(Notification::success("已切换到账号「主力账号」"), cx);
+            }
+            "schedule_editor" => {
+                self.show_editor(window, cx);
+                cx.notify();
+            }
+            "schedule_picker" => {
+                self.show_editor(window, cx);
+                self.schedule.choosing = true;
+                cx.notify();
             }
             _ => {}
         }
@@ -696,7 +710,8 @@ impl Render for CodeShiftApp {
         let pane_width = f32::from(window.viewport_size().width)
             - if self.sidebar_open { SIDEBAR_WIDTH } else { 0. };
         let page_content: AnyElement = match self.page {
-            NavPage::Agent(AgentProvider::Agy)=>self.render_agy(cx).into_any_element(),NavPage::Agent(agent) => self.render_agent_page(agent, pane_width, cx).into_any_element(),
+            NavPage::Agent(AgentProvider::Agy) => self.render_agy(pane_width, cx).into_any_element(),
+            NavPage::Agent(agent) => self.render_agent_page(agent, pane_width, cx).into_any_element(),
             NavPage::Migration => self.render_storage(f32::from(window.viewport_size().height) < 620., cx).into_any_element(),
             NavPage::Cli => self.render_cli(cx).into_any_element(),
             NavPage::Trigger => self.render_trigger(cx).into_any_element(),
@@ -713,6 +728,21 @@ impl Render for CodeShiftApp {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_shortcut(event, window, cx);
             }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.handle_sidebar_mouse_move(event, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.handle_sidebar_mouse_up(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.handle_sidebar_mouse_up(cx);
+                }),
+            )
             .when(self.sidebar_open, |el| el.child(self.render_sidebar(f32::from(window.viewport_size().height) < 624., cx)))
             .child(
                 v_flex()
