@@ -710,7 +710,7 @@ impl CodeShiftApp {
 
     pub(crate) fn render_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
-        let is_dark = self.is_dark;
+        let settings_selected = self.page == NavPage::Settings;
         let synced_agents = AgentProvider::ALL
             .iter()
             .filter(|&&agent| self.matched_active_account(agent).is_some_and(|account| {
@@ -939,27 +939,36 @@ impl CodeShiftApp {
                             ),
                     )
                     .child(
-                        div()
-                            .id("theme-toggle-btn")
-                            .size(px(28.))
-                            .flex()
+                        h_flex()
+                            .id("nav-settings")
+                            .h(px(28.))
+                            .px_2()
+                            .gap_1p5()
                             .items_center()
                             .justify_center()
                             .rounded(px(7.))
+                            .border_1()
                             .cursor_pointer()
-                            .text_color(p.label_secondary)
-                            .hover(move |s| s.bg(p.secondary_fill).text_color(p.label_primary))
+                            .text_size(px(type_scale::CAPTION))
+                            .when(settings_selected, |el| {
+                                el.bg(p.nav_selected_bg)
+                                    .border_color(p.nav_selected_border)
+                                    .font_semibold()
+                                    .text_color(p.system_blue_soft_text)
+                            })
+                            .when(!settings_selected, |el| {
+                                el.border_color(rgba(0x00000000))
+                                    .font_medium()
+                                    .text_color(p.label_secondary)
+                                    .hover(move |s| {
+                                        s.bg(p.secondary_fill).text_color(p.label_primary)
+                                    })
+                            })
                             .active(|s| s.opacity(0.75))
-                            .child(
-                                Icon::new(if is_dark {
-                                    IconName::Sun
-                                } else {
-                                    IconName::Moon
-                                })
-                                .size(px(14.)),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_theme_mode(!is_dark, window, cx);
+                            .child(Icon::new(IconName::Settings).size(px(14.)))
+                            .ui_text("设置")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_page(NavPage::Settings, cx);
                             })),
                     ),
             )

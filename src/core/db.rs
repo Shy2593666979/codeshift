@@ -176,6 +176,13 @@ impl Database {
         Ok(())
     }
 
+    pub fn data_dir(&self) -> PathBuf {
+        self.backup_dir
+            .parent()
+            .unwrap_or(&self.backup_dir)
+            .to_path_buf()
+    }
+
     pub fn cli_root(&self) -> PathBuf {
         self.backup_dir.with_file_name("cli")
     }
