@@ -43,7 +43,7 @@
 
 ## 核心能力
 
-基于 **Rust + GPUI (`gpui-kit`) + 内置 SQLite** 原生构建，无 Electron / WebView 内存负担，遵循 **Apple HIG** 浅色与深色双主题规范。
+基于 **Rust + GPUI (`gpui-kit`) + 内置 SQLite** 原生构建，无 Electron / WebView 内存负担，遵循 **Apple HIG** 浅色与深色双主题规范；侧边栏支持**长按组内拖动排序**（严格隔离「账号管理」与「工具」分组，自动持久化保存）。
 
 ### 支持的 Coding Agents
 
@@ -51,16 +51,16 @@
 | :--- | :--- | :--- | :--- |
 | **Codex** | `~/.codex/auth.json` 原子替换与自动备份 | 5H / 周剩余额度与重置倒计时 | 后台/CLI 身份核对、安全重启验证、Plus 5H 自动续窗 |
 | **Claude Code** | `settings.json` 智能合并 + `.credentials.json` OAuth | 5H / 周剩余额度（OAuth 订阅） | 切换中转/官方 Key 时保留主题与偏好设置 |
-| **Antigravity (`agy`)** | 关联本机登录 + 独立隔离环境 | 每分钟 `agy usage --json` 刷新 | 独立目录登录、绑定专属 `agy-*` 并发命令 |
+| **Antigravity (`agy`)** | 本机默认登录 + 独立隔离环境 | 每分钟 `agy usage --json` 刷新 + 手动刷新 | 未登录一键「去登录」授权、行内直启终端、`本机 / 独立` 分段筛选 |
 | **OpenCode** | `~/.local/share/opencode/auth.json` 多 Provider 管理 | — | OAuth / API Key / 混合配置自动识别与过滤 |
 
 ### 内置开发者工具
 
 | 模块 | 说明 |
 | :--- | :--- |
-| **2FA 验证码** | 纯本地离线 RFC 6238 TOTP，支持 Base32 / `otpauth://`，默认脱敏、一键展开与复制 |
-| **定时任务** | 跨 Agent 检索本地历史会话，按日历/周视图安排稍后自动执行的 Prompt 任务并记录日志 |
-| **定时触发 & 智能补触发** | 为 Codex Plus 账号配置每日首次触发时间，5H 窗口重置后自动续窗，异常漂移二次复核补发 |
+| **2FA 验证** | 纯本地离线 RFC 6238 TOTP，支持 Base32 / `otpauth://`，默认脱敏、一键展开与复制 |
+| **定时任务** | 支持「先选项目、再选会话」双栏检索各 Agent 本地历史，按周日历自动调度 Prompt 任务并记录日志 |
+| **每日触发 & 智能补触发** | 为 Codex Plus 账号配置每日首次触发时间，5H 窗口重置后自动续窗，异常漂移二次复核补发 |
 | **CLI 命令** | 绑定 `codex-*` / `agy-*` 独立原生启动器并加入用户 PATH，多账号多终端并发互不干扰 |
 | **数据迁移** | 扫描各 Agent 与隔离环境磁盘占用，校验后通过 Windows NTFS 目录联接安全迁至其他盘，支持一键迁回 |
 
@@ -75,18 +75,28 @@
       <p align="center"><sub>深色模式 · 实时 5H / 周额度看板</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/totp-light.png" alt="离线 2FA 验证码" />
-      <p align="center"><sub>离线 2FA · 实时 6 位动态码与倒计时</sub></p>
+      <img src="docs/screenshots/agy-light.png" alt="Antigravity 多账号与额度" />
+      <p align="center"><sub>Antigravity · 本机与独立环境额度管理</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/schedule-light.png" alt="定时任务日历视图" />
+      <img src="docs/screenshots/totp-light.png" alt="离线 2FA 验证" />
+      <p align="center"><sub>2FA 验证 · 离线 6 位动态码与倒计时</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/trigger-light.png" alt="Codex Plus 每日触发" />
+      <p align="center"><sub>每日触发 · Codex Plus 5H 窗口自动续窗</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/schedule-light.png" alt="定时任务周日历视图" />
       <p align="center"><sub>定时任务 · 周日历与跨 Agent 会话调度</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/trigger-light.png" alt="Codex Plus 定时触发" />
-      <p align="center"><sub>定时触发 · Codex Plus 5H 窗口自动续窗</sub></p>
+      <img src="docs/screenshots/schedule-picker-light.png" alt="双栏项目会话选择器" />
+      <p align="center"><sub>新建任务 · 先选项目再选会话双栏选择器</sub></p>
     </td>
   </tr>
 </table>
@@ -112,9 +122,9 @@
 
 <br />
 
-- 点击「关联本机 agy」即可接入本机默认登录；需要独立账号时点击「添加账号」并在「启动所选账号」后于官方客户端完成 Google 登录。
-- 「切换」仅决定 CodeShift 的启动目标与新建命令的默认选择，不影响系统裸命令 `agy`、已运行进程及已绑定命令。
-- 独立环境存放在应用数据目录下的 `cli\agy`，支持通过「绑定命令」创建 `agy-1`、`agy-2`（首次保存后重开终端，可用 `agy-1 --continue` 恢复最近会话）。
+- 点击「关联本机 agy」即可接入本机默认登录；需要独立账号时点击「添加账号」，保存后在账号行点击「去登录」即可打开独立终端完成 Google 授权（完成后自动刷新额度），不会影响本机默认登录。
+- 页面支持搜索与「全部 / 本机 / 独立」分段筛选，账号行右侧可直接一键启动对应环境的 `agy` 终端；「切换」不影响系统裸命令 `agy`、已运行进程及已绑定命令。
+- 独立环境存放在应用数据目录下的 `cli\agy`，可在「CLI 命令」中创建 `agy-1`、`agy-2` 等并发命令（首次保存后重开终端，可用 `agy-1 --continue` 恢复最近会话）。
 - 独立登录与 `agy usage --json` 额度查询要求 `agy >= 1.5.22`；优先查找 `%LOCALAPPDATA%\CodeShift\runtime\agy.exe`（兼容旧版 `CodeSwitcher\runtime\agy.exe`），否则从 `PATH` 或官方目录查找。
 
 </details>
@@ -132,12 +142,12 @@
 </details>
 
 <details>
-<summary><b>定时任务、定时触发与智能补触发</b></summary>
+<summary><b>定时任务、每日触发与智能补触发</b></summary>
 
 <br />
 
-- **定时任务**（`Ctrl+5`）：支持 Codex / Claude Code / Antigravity / OpenCode，按原工作目录与会话 ID 定时执行（`agy` 任务通过 `--print` 传参，请勿填写密钥等敏感内容）。
-- **定时触发**（`Ctrl+6`）：为 Codex Plus 账号分别开启，每日首次时间默认本地 `07:00`（按 15 分钟步进）。当天提前使用过的账号自动跳过首次时间，后续每次在服务端 5H 窗口重置后 `+1 分钟` 先核对额度再按需触发。
+- **定时任务**（`Ctrl+5`）：支持 Codex / Claude Code / Antigravity / OpenCode，采用「先选项目、再选对应会话」双栏选择器（支持按项目名或会话标题搜索），按原工作目录与会话 ID 定时执行（`agy` 任务通过 `--print` 传参，请勿填写密钥等敏感内容）。
+- **每日触发**（`Ctrl+6`）：为 Codex Plus 账号分别开启，每日首次时间默认本地 `07:00`（按 15 分钟步进）。当天提前使用过的账号自动跳过首次时间，后续每次在服务端 5H 窗口重置后 `+1 分钟` 先核对额度再按需触发。
 - **智能补触发**：约每分钟核对已开启账号额度；若已确认的当日窗口提前消失、或用量为零且重置时间随查询向后漂移，间隔 12 秒二次复核均符合条件才通过独立 HTTPS 通道补发（不读用户配置、不复制刷新令牌、不切换当前账号）。
 - 上述调度均在本地运行，需保持应用处于开启状态。
 
@@ -173,7 +183,7 @@
 | 快捷键 | 功能 |
 | :--- | :--- |
 | `Ctrl + 1` ~ `Ctrl + 3` | 切换 Codex / Claude Code / OpenCode |
-| `Ctrl + 4` ~ `Ctrl + 8` | 切换 2FA / 定时任务 / 定时触发 / CLI 命令 / 数据迁移 |
+| `Ctrl + 4` ~ `Ctrl + 8` | 切换 2FA 验证 / 定时任务 / 每日触发 / CLI 命令 / 数据迁移 |
 | `Ctrl + N` | 当前页面新建账号 / 密钥 / 任务 / CLI 命令 |
 | `Ctrl + F` | 聚焦当前页面搜索框 |
 | `Ctrl + B` | 展开 / 收起左侧边栏 |
