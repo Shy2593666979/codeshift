@@ -10,7 +10,7 @@
 
 **Windows 轻量级 AI Coding Agent 桌面工作台**
 
-多账号一键切换 · 实时额度看板 · 独立 CLI 并发 · 定时任务与智能补触发 · 离线 2FA · 跨盘数据迁移
+多账号一键切换 · 实时额度看板 · 本地用量统计 · 独立 CLI 并发 · 定时任务与智能补触发 · 离线 2FA · 跨盘数据迁移
 
 <p>
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
@@ -49,19 +49,20 @@
 
 | Agent | 凭证管理与切换 | 额度监控 | 特色能力 |
 | :--- | :--- | :--- | :--- |
-| **Codex** | `~/.codex/auth.json` 原子替换与自动备份 | 5H / 周剩余额度与重置倒计时 | 后台/CLI 身份核对、安全重启验证、Plus 5H 自动续窗 |
-| **Claude Code** | `settings.json` 智能合并 + `.credentials.json` OAuth | 5H / 周剩余额度（OAuth 订阅） | 切换中转/官方 Key 时保留主题与偏好设置 |
+| **Codex** | `~/.codex/auth.json` 原子替换 + 第三方中转 `config.toml` 同步 | 5H / 周剩余额度与重置倒计时 | OAuth / 第三方 API Key 快捷填写与拉取模型、后台身份核对、Plus 5H 自动续窗 |
+| **Claude Code** | `settings.json` 智能合并 + `.credentials.json` OAuth | 5H / 周剩余额度（OAuth 订阅） | 支持中转站 API Key / Base URL / 拉取模型列表，切换时保留主题与偏好设置 |
 | **Antigravity (`agy`)** | 本机默认登录 + 独立隔离环境 | 每分钟 `agy usage --json` 刷新 + 手动刷新 | 未登录一键「去登录」授权、行内直启终端、`本机 / 独立` 分段筛选 |
-| **OpenCode** | `~/.local/share/opencode/auth.json` 多 Provider 管理 | — | OAuth / API Key / 混合配置自动识别与过滤 |
+| **OpenCode** | `~/.local/share/opencode/auth.json` 多 Provider 管理 | — | OAuth / API Key 表单快捷创建、多供应商混合配置自动识别与过滤 |
 
 ### 内置开发者工具
 
 | 模块 | 说明 |
 | :--- | :--- |
+| **用量统计** | 纯本地离线高速扫描 Codex / Claude Code / Antigravity / OpenCode 日志，展示总 Token、等效 API 费用、缓存命中率、每日趋势与模型/项目分布 |
 | **2FA 验证** | 纯本地离线 RFC 6238 TOTP，支持 Base32 / `otpauth://`，默认脱敏、一键展开与复制 |
 | **定时任务** | 支持「先选项目、再选会话」双栏检索各 Agent 本地历史，按周日历自动调度 Prompt 任务并记录日志 |
 | **每日触发 & 智能补触发** | 为 Codex Plus 账号配置每日首次触发时间，5H 窗口重置后自动续窗，异常漂移二次复核补发 |
-| **CLI 命令** | 绑定 `codex-*` / `agy-*` 独立原生启动器并加入用户 PATH，多账号多终端并发互不干扰 |
+| **CLI 命令** | 自定义任意合法终端命令名（不强制前缀），绑定独立原生启动器并加入用户 PATH，多账号并发互不干扰 |
 | **数据迁移** | 扫描各 Agent 与隔离环境磁盘占用，校验后通过 Windows NTFS 目录联接安全迁至其他盘，支持一键迁回 |
 
 ---
@@ -69,6 +70,16 @@
 ## 界面预览
 
 <table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/usage-light.png" alt="多端本地用量统计浅色" />
+      <p align="center"><sub>用量统计 · 多 Agent Token / 费用与模型分布</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/usage-dark.png" alt="多端本地用量统计深色" />
+      <p align="center"><sub>用量统计 · 深色模式与每日堆叠趋势</sub></p>
+    </td>
+  </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/codex-dark.png" alt="深色模式与实时额度" />

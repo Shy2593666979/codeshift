@@ -4,7 +4,7 @@ mod core;
 mod ui;
 
 pub(crate) use crate::core::providers::{self as provider, agy, agy_env, codex, codex_switch};
-pub(crate) use crate::core::services::{cli, scheduler};
+pub(crate) use crate::core::services::{cli, scheduler, usage};
 pub(crate) use crate::core::{db, demo, quota, totp, vault};
 pub(crate) use crate::ui::theme::palette;
 
@@ -36,7 +36,8 @@ icon_assets!(
         Files,
         Ellipsis,
         AppWindowMac,
-        LogOut
+        LogOut,
+        ChartColumn
     ]
 );
 
@@ -63,6 +64,7 @@ const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/brand-antigravity.png"),
     ),
     ("icons/cli.svg", include_bytes!("../assets/icons/cli.svg")),
+    ("icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
     (
         "icons/session-chat.svg",
         include_bytes!("../assets/icons/session-chat.svg"),

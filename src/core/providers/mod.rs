@@ -662,6 +662,139 @@ fn write_opencode_disk(raw_json: &str, backup_dir: &Path) -> Result<ParsedAuthMe
     Ok(meta)
 }
 
+// ---------- Remote Model List Fetching (API Key / Relay) ----------
+
+fn model_list_urls(provider: AgentProvider, base_url: &str) -> Result<Vec<String>> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(match provider {
+            AgentProvider::ClaudeCode => vec!["https://api.anthropic.com/v1/models".to_string()],
+            _ => vec!["https://api.openai.com/v1/models".to_string()],
+        });
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        bail!("Base URL 请以 http:// 或 https:// 开头");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let has_version_suffix = lower
+        .rsplit('/')
+        .next()
+        .is_some_and(|seg| {
+            seg.starts_with('v')
+                && seg.len() >= 2
+                && seg.as_bytes()[1].is_ascii_digit()
+        });
+    if lower.ends_with("/models") {
+        Ok(vec![trimmed.to_string()])
+    } else if has_version_suffix {
+        Ok(vec![format!("{trimmed}/models")])
+    } else {
+        Ok(vec![
+            format!("{trimmed}/v1/models"),
+            format!("{trimmed}/models"),
+        ])
+    }
+}
+
+fn parse_models_response(val: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let arr = val
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| val.get("models").and_then(Value::as_array))
+        .or_else(|| val.as_array());
+
+    if let Some(items) = arr {
+        for item in items {
+            let raw = item
+                .as_str()
+                .or_else(|| item.get("id").and_then(Value::as_str))
+                .or_else(|| item.get("name").and_then(Value::as_str));
+            if let Some(s) = raw {
+                let clean = s.trim().trim_start_matches("models/");
+                if !clean.is_empty() {
+                    ids.push(clean.to_string());
+                }
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+pub fn fetch_models(provider: AgentProvider, api_key: &str, base_url: &str) -> Result<Vec<String>> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        bail!("请先填写 API Key");
+    }
+    if crate::quota::is_demo_mode() {
+        return Ok(match provider {
+            AgentProvider::ClaudeCode => vec![
+                "claude-haiku-4-5".into(),
+                "claude-opus-4-6".into(),
+                "claude-sonnet-4-6".into(),
+            ],
+            _ => vec![
+                "gpt-5-mini".into(),
+                "gpt-5.3-codex".into(),
+                "o4-mini".into(),
+            ],
+        });
+    }
+
+    let urls = model_list_urls(provider, base_url)?;
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .context("无法初始化网络请求")?;
+
+    let mut last_err = String::new();
+    for (idx, url) in urls.iter().enumerate() {
+        let mut req = client
+            .get(url)
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Bearer {key}"));
+        if provider == AgentProvider::ClaudeCode {
+            req = req
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01");
+        }
+        match req.send() {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    let body: Value = resp
+                        .json()
+                        .map_err(|_| anyhow::anyhow!("接口返回的不是有效 JSON"))?;
+                    let models = parse_models_response(&body);
+                    if models.is_empty() {
+                        bail!("接口未返回可用模型");
+                    }
+                    return Ok(models);
+                }
+                last_err = format!("HTTP {}", status.as_u16());
+                // Only fall back to second URL candidate on 404/405
+                if idx + 1 < urls.len() && (status.as_u16() == 404 || status.as_u16() == 405) {
+                    continue;
+                }
+                bail!("获取模型失败（{last_err}）");
+            }
+            Err(err) => {
+                last_err = if err.is_timeout() {
+                    "请求超时".to_string()
+                } else if err.is_connect() {
+                    "无法连接服务器".to_string()
+                } else {
+                    "网络请求失败".to_string()
+                };
+            }
+        }
+    }
+    bail!("获取模型失败：{last_err}")
+}
+
 // ---------- Shared Helpers ----------
 
 fn atomic_write_json(
@@ -895,5 +1028,37 @@ mod tests {
         assert_eq!(meta.auth_mode, "混合");
         assert_eq!(meta.email.as_deref(), Some("anthropic · openai"));
         assert_eq!(meta.plan_type.as_deref(), Some("2 个供应商"));
+    }
+
+    #[test]
+    fn resolves_model_list_urls_and_parses_response() {
+        assert_eq!(
+            model_list_urls(AgentProvider::Codex, "").unwrap(),
+            vec!["https://api.openai.com/v1/models"]
+        );
+        assert_eq!(
+            model_list_urls(AgentProvider::ClaudeCode, "https://relay.example.com/").unwrap(),
+            vec![
+                "https://relay.example.com/v1/models",
+                "https://relay.example.com/models"
+            ]
+        );
+        assert_eq!(
+            model_list_urls(AgentProvider::Codex, "https://aiapi.icloudsky.com/v1/").unwrap(),
+            vec!["https://aiapi.icloudsky.com/v1/models"]
+        );
+        assert!(model_list_urls(AgentProvider::Codex, "not-a-url").is_err());
+
+        let payload = serde_json::json!({
+            "data": [
+                { "id": "gpt-5.3-codex" },
+                { "id": "gpt-5-mini" },
+                { "id": "gpt-5.3-codex" }
+            ]
+        });
+        assert_eq!(
+            parse_models_response(&payload),
+            vec!["gpt-5-mini".to_string(), "gpt-5.3-codex".to_string()]
+        );
     }
 }

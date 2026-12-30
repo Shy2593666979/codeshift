@@ -13,6 +13,7 @@ const DEFAULT_AGENT_ORDER: [AgentProvider; 4] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SidebarTool {
+    Usage,
     Totp,
     Schedule,
     Trigger,
@@ -21,7 +22,8 @@ pub(crate) enum SidebarTool {
 }
 
 impl SidebarTool {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
+        Self::Usage,
         Self::Totp,
         Self::Schedule,
         Self::Trigger,
@@ -31,6 +33,7 @@ impl SidebarTool {
 
     fn id(self) -> &'static str {
         match self {
+            Self::Usage => "usage",
             Self::Totp => "totp",
             Self::Schedule => "schedule",
             Self::Trigger => "trigger",
@@ -41,6 +44,7 @@ impl SidebarTool {
 
     fn from_id(id: &str) -> Option<Self> {
         match id {
+            "usage" => Some(Self::Usage),
             "totp" => Some(Self::Totp),
             "schedule" => Some(Self::Schedule),
             "trigger" => Some(Self::Trigger),
@@ -646,6 +650,15 @@ impl CodeShiftApp {
                 .into_any_element()
         };
         let (id, label, count, target, icon_el) = match tool {
+            SidebarTool::Usage => (
+                "nav-usage",
+                "用量统计",
+                0,
+                NavPage::Usage,
+                Icon::new(LucideIcon::ChartColumn)
+                    .size(px(type_scale::NAV_ICON))
+                    .into_any_element(),
+            ),
             SidebarTool::Totp => (
                 "nav-totp",
                 "2FA 验证",
@@ -1099,6 +1112,7 @@ mod tests {
             vec![
                 SidebarTool::Cli,
                 SidebarTool::Totp,
+                SidebarTool::Usage,
                 SidebarTool::Schedule,
                 SidebarTool::Trigger,
                 SidebarTool::Migration,
@@ -1109,8 +1123,9 @@ mod tests {
     #[core::prelude::v1::test]
     fn reorders_strictly_within_group_bounds() {
         let mut tools = SidebarTool::ALL.to_vec();
+        let last = tools.len() - 1;
         // Dragging a tool way above index 0 clamps to top of Tools (never leaves Tools group).
-        assert!(reorder_within_group(&mut tools, &SidebarTool::Migration, 4, -50));
+        assert!(reorder_within_group(&mut tools, &SidebarTool::Migration, last, -50));
         assert_eq!(tools[0], SidebarTool::Migration);
         assert_eq!(tools.len(), SidebarTool::ALL.len());
 
@@ -1119,6 +1134,6 @@ mod tests {
         assert_eq!(*tools.last().unwrap(), SidebarTool::Migration);
 
         // Moving to same position returns false.
-        assert!(!reorder_within_group(&mut tools, &SidebarTool::Migration, 4, 0));
+        assert!(!reorder_within_group(&mut tools, &SidebarTool::Migration, last, 0));
     }
 }

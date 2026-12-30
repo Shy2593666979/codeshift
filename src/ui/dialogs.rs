@@ -246,7 +246,72 @@ impl CodeShiftApp {
             }
 
             let form_save = form.clone();
+            let form_header_oauth = form.clone();
+            let form_header_apikey = form.clone();
+            let is_oauth = form.read(cx).mode == AccountInputMode::OAuth;
             let app_save = app_entity.clone();
+
+            let header_mode_switch = h_flex()
+                .h(px(30.))
+                .p(px(2.))
+                .gap(px(2.))
+                .items_center()
+                .rounded(px(8.))
+                .bg(p.segmented_trough)
+                .child(
+                    h_flex()
+                        .id("account-mode-oauth")
+                        .h_full()
+                        .px_3()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .text_size(px(type_scale::CAPTION))
+                        .cursor_pointer()
+                        .when(is_oauth, |el| {
+                            el.bg(p.segmented_thumb)
+                                .shadow(p.thumb_shadow())
+                                .font_semibold()
+                                .text_color(p.system_blue_soft_text)
+                        })
+                        .when(!is_oauth, |el| {
+                            el.text_color(p.label_secondary)
+                                .hover(move |s| s.text_color(p.label_primary))
+                        })
+                        .child("OAuth")
+                        .on_click(move |_, window, cx| {
+                            form_header_oauth.update(cx, |f, cx| {
+                                f.set_mode(AccountInputMode::OAuth, window, cx);
+                            });
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .id("account-mode-apikey")
+                        .h_full()
+                        .px_3()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .text_size(px(type_scale::CAPTION))
+                        .cursor_pointer()
+                        .when(!is_oauth, |el| {
+                            el.bg(p.segmented_thumb)
+                                .shadow(p.thumb_shadow())
+                                .font_semibold()
+                                .text_color(p.system_blue_soft_text)
+                        })
+                        .when(is_oauth, |el| {
+                            el.text_color(p.label_secondary)
+                                .hover(move |s| s.text_color(p.label_primary))
+                        })
+                        .child("API Key")
+                        .on_click(move |_, window, cx| {
+                            form_header_apikey.update(cx, |f, cx| {
+                                f.set_mode(AccountInputMode::ApiKey, window, cx);
+                            });
+                        }),
+                );
 
             let sheet = v_flex()
                 .w_full()
@@ -260,11 +325,13 @@ impl CodeShiftApp {
                         .px_6()
                         .py_4()
                         .items_center()
-                        .justify_between()
+                        .gap_3()
                         .border_b_1()
                         .border_color(p.hairline)
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .items_center()
                                 .gap_2p5()
                                 .child(render_agent_solid_badge(provider, 32., 18., &p))
@@ -276,6 +343,7 @@ impl CodeShiftApp {
                                         .child(title_text.clone()),
                                 ),
                         )
+                        .child(header_mode_switch)
                         .child(
                             div()
                                 .id("account-sheet-close")
@@ -354,7 +422,16 @@ impl CodeShiftApp {
                                         .child(Icon::new(IconName::Check).size(px(13.)))
                                         .ui_text("保存")
                                         .on_click(move |_, window, cx| {
-                                            let draft = form_save.read(cx).draft(cx);
+                                            let draft = match form_save.read(cx).build_draft(cx) {
+                                                Ok(d) => d,
+                                                Err(msg) => {
+                                                    window.push_notification(
+                                                        Notification::error(msg),
+                                                        cx,
+                                                    );
+                                                    return;
+                                                }
+                                            };
                                             if let Err(err) =
                                                 provider::parse_auth_json(provider, &draft.auth_json)
                                             {
@@ -669,11 +746,242 @@ impl CodeShiftApp {
 
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccountInputMode {
+    OAuth,
+    ApiKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedApiKeyFields {
+    api_key: String,
+    base_url: String,
+    model: String,
+    vendor: String,
+    claude_uses_auth_token: bool,
+}
+
+fn extract_api_key_fields(provider: AgentProvider, raw: &str) -> Option<ParsedApiKeyFields> {
+    let val: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let obj = val.as_object()?;
+    match provider {
+        AgentProvider::Codex => {
+            if obj.contains_key("tokens") {
+                return None;
+            }
+            let key = obj
+                .get("OPENAI_API_KEY")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let base_url = obj
+                .get("base_url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            let model = obj
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            Some(ParsedApiKeyFields {
+                api_key: key.to_string(),
+                base_url,
+                model,
+                vendor: String::new(),
+                claude_uses_auth_token: false,
+            })
+        }
+        AgentProvider::ClaudeCode => {
+            if obj.contains_key("claudeAiOauth")
+                || (obj.contains_key("accessToken") && obj.contains_key("refreshToken"))
+            {
+                return None;
+            }
+            let env = obj.get("env").and_then(|v| v.as_object()).unwrap_or(obj);
+            let (key, uses_auth_token) = if let Some(tok) = env
+                .get("ANTHROPIC_AUTH_TOKEN")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                (tok.to_string(), true)
+            } else if let Some(k) = env
+                .get("ANTHROPIC_API_KEY")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                (k.to_string(), false)
+            } else {
+                return None;
+            };
+            let base_url = env
+                .get("ANTHROPIC_BASE_URL")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            let model = obj
+                .get("model")
+                .or_else(|| env.get("ANTHROPIC_MODEL"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            Some(ParsedApiKeyFields {
+                api_key: key,
+                base_url,
+                model,
+                vendor: String::new(),
+                claude_uses_auth_token: uses_auth_token,
+            })
+        }
+        AgentProvider::OpenCode => {
+            if obj.len() != 1 {
+                return None;
+            }
+            let (vendor, entry) = obj.iter().next()?;
+            let entry_obj = entry.as_object()?;
+            let kind = entry_obj.get("type").and_then(|v| v.as_str());
+            if kind.is_some_and(|t| !t.eq_ignore_ascii_case("api")) {
+                return None;
+            }
+            let key = entry_obj
+                .get("key")
+                .or_else(|| entry_obj.get("apiKey"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let base_url = entry_obj
+                .get("baseURL")
+                .or_else(|| entry_obj.get("base_url"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            Some(ParsedApiKeyFields {
+                api_key: key.to_string(),
+                base_url,
+                model: String::new(),
+                vendor: vendor.clone(),
+                claude_uses_auth_token: false,
+            })
+        }
+        AgentProvider::Agy => None,
+    }
+}
+
+fn build_api_key_json(
+    provider: AgentProvider,
+    api_key: &str,
+    base_url: &str,
+    model: &str,
+    vendor: &str,
+    prefer_auth_token: bool,
+) -> Result<String, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("请输入 API Key".to_string());
+    }
+    let val = match provider {
+        AgentProvider::Codex => {
+            let mut root = serde_json::Map::new();
+            root.insert(
+                "auth_mode".to_string(),
+                serde_json::Value::String("apikey".to_string()),
+            );
+            root.insert(
+                "OPENAI_API_KEY".to_string(),
+                serde_json::Value::String(key.to_string()),
+            );
+            let url = base_url.trim();
+            if !url.is_empty() {
+                root.insert(
+                    "base_url".to_string(),
+                    serde_json::Value::String(url.to_string()),
+                );
+            }
+            let m = model.trim();
+            if !m.is_empty() {
+                root.insert(
+                    "model".to_string(),
+                    serde_json::Value::String(m.to_string()),
+                );
+            }
+            serde_json::Value::Object(root)
+        }
+        AgentProvider::ClaudeCode => {
+            let url = base_url.trim();
+            let mut env = serde_json::Map::new();
+            let key_field = if prefer_auth_token || !url.is_empty() {
+                "ANTHROPIC_AUTH_TOKEN"
+            } else {
+                "ANTHROPIC_API_KEY"
+            };
+            env.insert(key_field.to_string(), serde_json::Value::String(key.to_string()));
+            if !url.is_empty() {
+                env.insert(
+                    "ANTHROPIC_BASE_URL".to_string(),
+                    serde_json::Value::String(url.to_string()),
+                );
+            }
+            let mut root = serde_json::Map::new();
+            root.insert("env".to_string(), serde_json::Value::Object(env));
+            let m = model.trim();
+            if !m.is_empty() {
+                root.insert("model".to_string(), serde_json::Value::String(m.to_string()));
+            }
+            serde_json::Value::Object(root)
+        }
+        AgentProvider::OpenCode => {
+            let v = vendor.trim().to_ascii_lowercase();
+            if v.is_empty() {
+                return Err("请输入供应商标识（如 openai、anthropic）".to_string());
+            }
+            let mut entry = serde_json::Map::new();
+            entry.insert(
+                "type".to_string(),
+                serde_json::Value::String("api".to_string()),
+            );
+            entry.insert(
+                "key".to_string(),
+                serde_json::Value::String(key.to_string()),
+            );
+            let url = base_url.trim();
+            if !url.is_empty() {
+                entry.insert(
+                    "baseURL".to_string(),
+                    serde_json::Value::String(url.to_string()),
+                );
+            }
+            let mut root = serde_json::Map::new();
+            root.insert(v, serde_json::Value::Object(entry));
+            serde_json::Value::Object(root)
+        }
+        AgentProvider::Agy => return Err("Antigravity 不支持 API Key 配置".to_string()),
+    };
+    serde_json::to_string_pretty(&val).map_err(|e| e.to_string())
+}
+
 struct AccountFormView {
     provider: AgentProvider,
+    mode: AccountInputMode,
     name_input: Entity<InputState>,
     notes_input: Entity<InputState>,
     json_input: Entity<TextareaState>,
+    api_key_input: Entity<InputState>,
+    base_url_input: Entity<InputState>,
+    model_input: Entity<InputState>,
+    vendor_input: Entity<InputState>,
+    claude_uses_auth_token: bool,
+    fetched_models: Vec<String>,
+    fetching_models: bool,
+    model_picker_open: bool,
+    model_spin_gen: u64,
+    model_fetch_error: Option<String>,
     parsed_preview: Option<Result<ParsedAuthMeta, String>>,
     is_dark: bool,
     _subscriptions: Vec<Subscription>,
@@ -700,6 +1008,34 @@ impl AccountFormView {
             .map(|d| d.auth_json.clone())
             .unwrap_or_default();
 
+        let extracted = extract_api_key_fields(provider, &initial_json);
+        let initial_mode = if extracted.is_some() {
+            AccountInputMode::ApiKey
+        } else {
+            AccountInputMode::OAuth
+        };
+        let init_key = extracted
+            .as_ref()
+            .map(|f| f.api_key.clone())
+            .unwrap_or_default();
+        let init_url = extracted
+            .as_ref()
+            .map(|f| f.base_url.clone())
+            .unwrap_or_default();
+        let init_model = extracted
+            .as_ref()
+            .map(|f| f.model.clone())
+            .unwrap_or_default();
+        let init_vendor = extracted
+            .as_ref()
+            .map(|f| f.vendor.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "openai".to_string());
+        let claude_uses_auth_token = extracted
+            .as_ref()
+            .map(|f| f.claude_uses_auth_token)
+            .unwrap_or(false);
+
         let name_input = cx.new(|cx| {
             let s = InputState::new(window, cx).placeholder("留空自动识别");
             if initial_name.is_empty() {
@@ -721,7 +1057,7 @@ impl AccountFormView {
         let json_input = cx.new(|cx| {
             let s = TextareaState::new(window, cx)
                 .placeholder("在这里粘贴 JSON，或从上方导入配置")
-                .rows(9)
+                .rows(8)
                 .soft_wrap(true);
             if initial_json.is_empty() {
                 s
@@ -730,23 +1066,106 @@ impl AccountFormView {
             }
         });
 
+        let key_placeholder = match provider {
+            AgentProvider::ClaudeCode => "sk-ant-... 或中转站令牌",
+            _ => "sk-...",
+        };
+        let api_key_input = cx.new(|cx| {
+            let s = InputState::new(window, cx).placeholder(key_placeholder);
+            if init_key.is_empty() {
+                s
+            } else {
+                s.default_value(init_key)
+            }
+        });
+
+        let url_placeholder = match provider {
+            AgentProvider::Codex => "https://api.openai.com/v1（第三方中转填写，留空默认官方）",
+            AgentProvider::ClaudeCode => "https://api.anthropic.com（第三方中转填写，留空默认官方）",
+            _ => "https://...（自定义中转地址，选填）",
+        };
+        let base_url_input = cx.new(|cx| {
+            let s = InputState::new(window, cx).placeholder(url_placeholder);
+            if init_url.is_empty() {
+                s
+            } else {
+                s.default_value(init_url)
+            }
+        });
+
+        let model_placeholder = match provider {
+            AgentProvider::Codex => "如 gpt-5.3-codex，选填",
+            _ => "如 claude-sonnet-4-6，选填",
+        };
+        let model_input = cx.new(|cx| {
+            let s = InputState::new(window, cx).placeholder(model_placeholder);
+            if init_model.is_empty() {
+                s
+            } else {
+                s.default_value(init_model)
+            }
+        });
+
+        let vendor_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("如 openai、anthropic、deepseek")
+                .default_value(init_vendor)
+        });
+
         let parsed_preview = parse_json_preview(provider, &initial_json);
-        let sub = cx.subscribe(&json_input, move |this, state, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+        let sub_json = cx.subscribe(&json_input, move |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && this.mode == AccountInputMode::OAuth {
                 let text = state.read(cx).value().to_string();
                 this.parsed_preview = parse_json_preview(this.provider, &text);
+                cx.notify();
+            }
+        });
+        let sub_key = cx.subscribe(&api_key_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && this.mode == AccountInputMode::ApiKey {
+                this.model_fetch_error = None;
+                this.refresh_api_key_preview(cx);
+                cx.notify();
+            }
+        });
+        let sub_url = cx.subscribe(&base_url_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && this.mode == AccountInputMode::ApiKey {
+                this.model_fetch_error = None;
+                this.refresh_api_key_preview(cx);
+                cx.notify();
+            }
+        });
+        let sub_model = cx.subscribe(&model_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && this.mode == AccountInputMode::ApiKey {
+                this.refresh_api_key_preview(cx);
+                cx.notify();
+            }
+        });
+        let sub_vendor = cx.subscribe(&vendor_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && this.mode == AccountInputMode::ApiKey {
+                this.refresh_api_key_preview(cx);
                 cx.notify();
             }
         });
 
         Self {
             provider,
+            mode: initial_mode,
             name_input,
             notes_input,
             json_input,
+            api_key_input,
+            base_url_input,
+            model_input,
+            vendor_input,
+            claude_uses_auth_token,
+            fetched_models: Vec::new(),
+            fetching_models: false,
+            model_picker_open: false,
+            model_spin_gen: 0,
+            model_fetch_error: None,
             parsed_preview,
             is_dark,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub_json, sub_key, sub_url, sub_model, sub_vendor],
         }
     }
 
@@ -754,12 +1173,150 @@ impl AccountFormView {
         self.name_input.focus_handle(cx)
     }
 
-    fn draft(&self, cx: &App) -> AccountDraft {
-        AccountDraft {
+    fn refresh_api_key_preview(&mut self, cx: &App) {
+        let key = self.api_key_input.read(cx).value().to_string();
+        if key.trim().is_empty() {
+            self.parsed_preview = None;
+            return;
+        }
+        let url = self.base_url_input.read(cx).value().to_string();
+        let model = self.model_input.read(cx).value().to_string();
+        let vendor = self.vendor_input.read(cx).value().to_string();
+        match build_api_key_json(
+            self.provider,
+            &key,
+            &url,
+            &model,
+            &vendor,
+            self.claude_uses_auth_token,
+        ) {
+            Ok(json) => self.parsed_preview = parse_json_preview(self.provider, &json),
+            Err(err) => self.parsed_preview = Some(Err(err)),
+        }
+    }
+
+    fn set_mode(&mut self, next: AccountInputMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == next {
+            return;
+        }
+        match next {
+            AccountInputMode::ApiKey => {
+                // If JSON editor currently contains a recognizable API Key config, sync it into fields.
+                let raw = self.json_input.read(cx).value().to_string();
+                if let Some(fields) = extract_api_key_fields(self.provider, &raw) {
+                    self.claude_uses_auth_token = fields.claude_uses_auth_token;
+                    self.api_key_input
+                        .update(cx, |s, cx| s.set_value(fields.api_key, window, cx));
+                    self.base_url_input
+                        .update(cx, |s, cx| s.set_value(fields.base_url, window, cx));
+                    self.model_input
+                        .update(cx, |s, cx| s.set_value(fields.model, window, cx));
+                    if !fields.vendor.is_empty() {
+                        self.vendor_input
+                            .update(cx, |s, cx| s.set_value(fields.vendor, window, cx));
+                    }
+                }
+                self.mode = next;
+                self.refresh_api_key_preview(cx);
+            }
+            AccountInputMode::OAuth => {
+                // If user filled in API Key fields, sync generated JSON into textarea only when textarea is empty.
+                if self.json_input.read(cx).value().trim().is_empty() {
+                    let key = self.api_key_input.read(cx).value().to_string();
+                    let url = self.base_url_input.read(cx).value().to_string();
+                    let model = self.model_input.read(cx).value().to_string();
+                    let vendor = self.vendor_input.read(cx).value().to_string();
+                    if let Ok(json) = build_api_key_json(
+                        self.provider,
+                        &key,
+                        &url,
+                        &model,
+                        &vendor,
+                        self.claude_uses_auth_token,
+                    ) {
+                        self.json_input
+                            .update(cx, |s, cx| s.set_value(json, window, cx));
+                    }
+                }
+                self.mode = next;
+                let text = self.json_input.read(cx).value().to_string();
+                self.parsed_preview = parse_json_preview(self.provider, &text);
+            }
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    fn fetch_model_list(&mut self, cx: &mut Context<Self>) {
+        if self.fetching_models {
+            return;
+        }
+        let api_key = self.api_key_input.read(cx).value().to_string();
+        let base_url = self.base_url_input.read(cx).value().to_string();
+        if api_key.trim().is_empty() {
+            self.model_fetch_error = Some("请先填写 API Key".to_string());
+            cx.notify();
+            return;
+        }
+        let provider = self.provider;
+        self.fetching_models = true;
+        self.model_spin_gen = self.model_spin_gen.wrapping_add(1);
+        self.model_fetch_error = None;
+        let started = Instant::now();
+        cx.notify();
+
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { provider::fetch_models(provider, &api_key, &base_url) })
+                .await;
+            let min_spin = Duration::from_millis(650);
+            let elapsed = started.elapsed();
+            if elapsed < min_spin {
+                cx.background_executor().timer(min_spin - elapsed).await;
+            }
+            let _ = weak.update(cx, |this, cx| {
+                this.fetching_models = false;
+                match res {
+                    Ok(models) => {
+                        this.fetched_models = models;
+                        this.model_picker_open = true;
+                        this.model_fetch_error = None;
+                    }
+                    Err(err) => {
+                        this.model_picker_open = false;
+                        this.model_fetch_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn build_draft(&self, cx: &App) -> Result<AccountDraft, String> {
+        let auth_json = match self.mode {
+            AccountInputMode::OAuth => self.json_input.read(cx).value().to_string(),
+            AccountInputMode::ApiKey => {
+                let key = self.api_key_input.read(cx).value().to_string();
+                let url = self.base_url_input.read(cx).value().to_string();
+                let model = self.model_input.read(cx).value().to_string();
+                let vendor = self.vendor_input.read(cx).value().to_string();
+                build_api_key_json(
+                    self.provider,
+                    &key,
+                    &url,
+                    &model,
+                    &vendor,
+                    self.claude_uses_auth_token,
+                )?
+            }
+        };
+        Ok(AccountDraft {
             name: self.name_input.read(cx).value().to_string(),
             notes: self.notes_input.read(cx).value().to_string(),
-            auth_json: self.json_input.read(cx).value().to_string(),
-        }
+            auth_json,
+        })
     }
 
     fn apply_json_content(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -869,10 +1426,449 @@ impl Render for AccountFormView {
         let p = ApplePalette::for_mode(self.is_dark);
         let mono_font = cx.theme().mono_font_family.clone();
         let field_label = self.provider.file_label();
+        let is_oauth = self.mode == AccountInputMode::OAuth;
+        let current_vendor = self.vendor_input.read(cx).value().trim().to_ascii_lowercase();
+
+        let styled_input_box = |state: &Entity<InputState>, extra: Option<AnyElement>| {
+            h_flex()
+                .w_full()
+                .h(px(38.))
+                .px_3()
+                .gap_2()
+                .items_center()
+                .rounded(px(9.))
+                .bg(p.code_bg)
+                .border_1()
+                .border_color(p.input_border)
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(state)
+                            .w_full()
+                            .appearance(false)
+                            .bordered(false)
+                            .text_size(px(type_scale::BODY)),
+                    ),
+                )
+                .when_some(extra, |el, right| el.child(right))
+        };
+
+        let body: AnyElement = if is_oauth {
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(type_scale::BODY))
+                                .font_semibold()
+                                .text_color(p.label_primary)
+                                .child(field_label),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .id("form-pick-file")
+                                        .px_2p5()
+                                        .h(px(28.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(7.))
+                                        .cursor_pointer()
+                                        .bg(p.system_blue_soft_bg)
+                                        .text_size(px(type_scale::CAPTION))
+                                        .font_medium()
+                                        .text_color(p.system_blue_soft_text)
+                                        .hover(move |s| s.bg(p.system_blue_soft_hover))
+                                        .active(|s| s.opacity(0.78))
+                                        .ui_text("选择文件")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.import_from_file(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("form-load-disk")
+                                        .px_2p5()
+                                        .h(px(28.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(7.))
+                                        .cursor_pointer()
+                                        .bg(p.system_blue_soft_bg)
+                                        .text_size(px(type_scale::CAPTION))
+                                        .font_medium()
+                                        .text_color(p.system_blue_soft_text)
+                                        .hover(move |s| s.bg(p.system_blue_soft_hover))
+                                        .active(|s| s.opacity(0.78))
+                                        .ui_text("读取本机配置")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.load_from_current_disk(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("form-paste")
+                                        .px_2p5()
+                                        .h(px(28.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(7.))
+                                        .cursor_pointer()
+                                        .bg(p.system_blue_soft_bg)
+                                        .text_size(px(type_scale::CAPTION))
+                                        .font_medium()
+                                        .text_color(p.system_blue_soft_text)
+                                        .hover(move |s| s.bg(p.system_blue_soft_hover))
+                                        .active(|s| s.opacity(0.78))
+                                        .ui_text("粘贴")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.paste_from_clipboard(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("form-format")
+                                        .px_2p5()
+                                        .h(px(28.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(7.))
+                                        .cursor_pointer()
+                                        .bg(p.system_blue_soft_bg)
+                                        .text_size(px(type_scale::CAPTION))
+                                        .font_medium()
+                                        .text_color(p.system_blue_soft_text)
+                                        .hover(move |s| s.bg(p.system_blue_soft_hover))
+                                        .active(|s| s.opacity(0.78))
+                                        .ui_text("格式化")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.format_json(window, cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .px_2p5()
+                        .py_2()
+                        .rounded(px(10.))
+                        .bg(p.code_bg)
+                        .border_1()
+                        .border_color(p.input_border)
+                        .child(
+                            Textarea::new(&self.json_input)
+                                .h(px(164.))
+                                .appearance(false)
+                                .bordered(false)
+                                .font_family(mono_font.clone())
+                                .text_size(px(type_scale::CAPTION)),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            let mut fields = v_flex().w_full().gap_3p5();
+
+            if self.provider == AgentProvider::OpenCode {
+                let presets = ["openai", "anthropic", "google", "deepseek"];
+                let mut preset_row = h_flex().items_center().gap_1p5();
+                for (idx, preset) in presets.into_iter().enumerate() {
+                    let active = current_vendor == preset;
+                    preset_row = preset_row.child(
+                        div()
+                            .id(("vendor-preset", idx))
+                            .px_2p5()
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(type_scale::BADGE))
+                            .font_medium()
+                            .when(active, |el| {
+                                el.bg(p.system_blue_soft_bg)
+                                    .text_color(p.system_blue_soft_text)
+                            })
+                            .when(!active, |el| {
+                                el.bg(p.secondary_fill)
+                                    .text_color(p.label_secondary)
+                                    .hover(move |s| s.text_color(p.label_primary))
+                            })
+                            .child(preset)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.vendor_input.update(cx, |s, cx| {
+                                    s.set_value(preset.to_string(), window, cx);
+                                });
+                                this.refresh_api_key_preview(cx);
+                                cx.notify();
+                            })),
+                    );
+                }
+
+                fields = fields.child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(type_scale::BODY))
+                                        .font_semibold()
+                                        .text_color(p.label_primary)
+                                        .ui_text("供应商"),
+                                )
+                                .child(preset_row),
+                        )
+                        .child(styled_input_box(&self.vendor_input, None)),
+                );
+            }
+
+            fields = fields.child(
+                v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(px(type_scale::BODY))
+                            .font_semibold()
+                            .text_color(p.label_primary)
+                            .child("API Key"),
+                    )
+                    .child(styled_input_box(&self.api_key_input, None)),
+            );
+
+            fields = fields.child(
+                v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(px(type_scale::BODY))
+                            .font_semibold()
+                            .text_color(p.label_primary)
+                            .child("Base URL"),
+                    )
+                    .child(styled_input_box(&self.base_url_input, None)),
+            );
+
+            if matches!(self.provider, AgentProvider::Codex | AgentProvider::ClaudeCode) {
+                let current_model = self.model_input.read(cx).value().trim().to_string();
+                let query = current_model.to_ascii_lowercase();
+                let exact_match = !query.is_empty()
+                    && self
+                        .fetched_models
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case(&current_model));
+                let visible_models: Vec<String> = if exact_match || query.is_empty() {
+                    self.fetched_models.clone()
+                } else {
+                    self.fetched_models
+                        .iter()
+                        .filter(|m| m.to_ascii_lowercase().contains(&query))
+                        .cloned()
+                        .collect()
+                };
+
+                let fetch_icon: AnyElement = if self.fetching_models {
+                    Icon::default()
+                        .path("icons/refresh.svg")
+                        .size(px(13.))
+                        .with_animation(
+                            ("model-fetch-spin", self.model_spin_gen),
+                            Animation::new(Duration::from_millis(1050)).repeat(),
+                            |this, delta| {
+                                this.transform(Transformation::rotate(percentage(
+                                    delta.clamp(0., 1.),
+                                )))
+                            },
+                        )
+                        .into_any_element()
+                } else {
+                    Icon::default()
+                        .path("icons/refresh.svg")
+                        .size(px(13.))
+                        .into_any_element()
+                };
+
+                let fetch_btn = h_flex()
+                    .id("form-fetch-models")
+                    .px_2p5()
+                    .h(px(26.))
+                    .gap_1()
+                    .items_center()
+                    .rounded(px(7.))
+                    .bg(p.system_blue_soft_bg)
+                    .text_size(px(type_scale::CAPTION))
+                    .font_medium()
+                    .text_color(p.system_blue_soft_text)
+                    .when(!self.fetching_models, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(p.system_blue_soft_hover))
+                            .active(|s| s.opacity(0.8))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fetch_model_list(cx);
+                            }))
+                    })
+                    .child(fetch_icon)
+                    .ui_text("获取模型");
+
+                let picker_toggle = (!self.fetched_models.is_empty()).then(|| {
+                    let is_open = self.model_picker_open;
+                    div()
+                        .id("toggle-model-picker")
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_color(p.label_secondary)
+                        .hover(move |s| s.bg(p.secondary_fill).text_color(p.label_primary))
+                        .child(
+                            Icon::new(if is_open {
+                                LucideIcon::ChevronUp
+                            } else {
+                                LucideIcon::ChevronDown
+                            })
+                            .size(px(14.)),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.model_picker_open = !this.model_picker_open;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                });
+
+                let mut model_section = v_flex()
+                    .gap_1p5()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(type_scale::BODY))
+                                    .font_semibold()
+                                    .text_color(p.label_primary)
+                                    .ui_text("默认模型"),
+                            )
+                            .child(fetch_btn),
+                    )
+                    .child(styled_input_box(&self.model_input, picker_toggle));
+
+                if let Some(err) = &self.model_fetch_error {
+                    model_section = model_section.child(
+                        div()
+                            .text_size(px(type_scale::CAPTION))
+                            .text_color(p.system_red)
+                            .ui_text(err.clone()),
+                    );
+                }
+
+                if self.model_picker_open && !self.fetched_models.is_empty() {
+                    let row_count = visible_models.len().max(1);
+                    let picker_h = ((row_count as f32) * 32.0 + 8.0).min(168.0);
+                    let mut picker = v_flex().w_full().p_1();
+                    if visible_models.is_empty() {
+                        picker = picker.child(
+                            div()
+                                .px_2p5()
+                                .py_2()
+                                .text_size(px(type_scale::CAPTION))
+                                .text_color(p.label_tertiary)
+                                .ui_text("无匹配模型"),
+                        );
+                    } else {
+                        for (idx, model_id) in visible_models.into_iter().enumerate() {
+                            let selected = model_id.eq_ignore_ascii_case(&current_model);
+                            let pick = model_id.clone();
+                            picker = picker.child(
+                                h_flex()
+                                    .id(("fetched-model-item", idx))
+                                    .w_full()
+                                    .h(px(32.))
+                                    .flex_shrink_0()
+                                    .px_2p5()
+                                    .gap_2()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .when(selected, |el| {
+                                        el.bg(p.system_blue_soft_bg)
+                                            .text_color(p.system_blue_soft_text)
+                                            .font_semibold()
+                                    })
+                                    .when(!selected, |el| {
+                                        el.text_color(p.label_primary)
+                                            .hover(move |s| s.bg(p.row_hover_bg))
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(type_scale::CAPTION))
+                                            .child(model_id),
+                                    )
+                                    .when(selected, |el| {
+                                        el.child(Icon::new(IconName::Check).size(px(13.)))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.model_input.update(cx, |s, cx| {
+                                            s.set_value(pick.clone(), window, cx);
+                                        });
+                                        this.model_picker_open = false;
+                                        this.refresh_api_key_preview(cx);
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                    }
+                    model_section = model_section.child(
+                        div()
+                            .w_full()
+                            .h(px(picker_h))
+                            .rounded(px(9.))
+                            .bg(p.group_bg)
+                            .border_1()
+                            .border_color(p.input_border)
+                            .shadow(p.thumb_shadow())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .id("model-picker-scroll")
+                                    .size_full()
+                                    .overflow_y_scrollbar()
+                                    .child(picker),
+                            ),
+                    );
+                }
+
+                fields = fields.child(model_section);
+            }
+
+            fields.into_any_element()
+        };
+
+        let show_preview = if is_oauth {
+            self.parsed_preview.clone()
+        } else {
+            self.parsed_preview
+                .as_ref()
+                .filter(|r| r.is_err())
+                .cloned()
+        };
 
         v_flex()
             .w_full()
-            .gap_4()
+            .gap_3p5()
             .child(
                 h_flex()
                     .w_full()
@@ -888,23 +1884,7 @@ impl Render for AccountFormView {
                                     .text_color(p.label_primary)
                                     .ui_text("名称"),
                             )
-                            .child(
-                                h_flex()
-                                    .h(px(36.))
-                                    .px_2()
-                                    .items_center()
-                                    .rounded(px(9.))
-                                    .bg(p.input_bg)
-                                    .border_1()
-                                    .border_color(p.input_border)
-                                    .child(
-                                        Input::new(&self.name_input)
-                                            .w_full()
-                                            .small()
-                                            .appearance(false)
-                                            .bordered(false),
-                                    ),
-                            ),
+                            .child(styled_input_box(&self.name_input, None)),
                     )
                     .child(
                         v_flex()
@@ -917,147 +1897,11 @@ impl Render for AccountFormView {
                                     .text_color(p.label_primary)
                                     .ui_text("备注"),
                             )
-                            .child(
-                                h_flex()
-                                    .h(px(36.))
-                                    .px_2()
-                                    .items_center()
-                                    .rounded(px(9.))
-                                    .bg(p.input_bg)
-                                    .border_1()
-                                    .border_color(p.input_border)
-                                    .child(
-                                        Input::new(&self.notes_input)
-                                            .w_full()
-                                            .small()
-                                            .appearance(false)
-                                            .bordered(false),
-                                    ),
-                            ),
+                            .child(styled_input_box(&self.notes_input, None)),
                     ),
             )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(type_scale::BODY))
-                                    .font_semibold()
-                                    .text_color(p.label_primary)
-                                    .child(field_label),
-                            )
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .id("form-pick-file")
-                                            .px_2p5()
-                                            .h(px(28.))
-                                            .flex()
-                                            .items_center()
-                                            .rounded(px(7.))
-                                            .cursor_pointer()
-                                            .bg(p.system_blue_soft_bg)
-                                            .text_size(px(type_scale::CAPTION))
-                                            .font_medium()
-                                            .text_color(p.system_blue_soft_text)
-                                            .hover(move |s| s.bg(p.system_blue_soft_hover))
-                                            .active(|s| s.opacity(0.78))
-                                            .ui_text("选择文件")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.import_from_file(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("form-load-disk")
-                                            .px_2p5()
-                                            .h(px(28.))
-                                            .flex()
-                                            .items_center()
-                                            .rounded(px(7.))
-                                            .cursor_pointer()
-                                            .bg(p.system_blue_soft_bg)
-                                            .text_size(px(type_scale::CAPTION))
-                                            .font_medium()
-                                            .text_color(p.system_blue_soft_text)
-                                            .hover(move |s| s.bg(p.system_blue_soft_hover))
-                                            .active(|s| s.opacity(0.78))
-                                            .ui_text("读取本机配置")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.load_from_current_disk(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("form-paste")
-                                            .px_2p5()
-                                            .h(px(28.))
-                                            .flex()
-                                            .items_center()
-                                            .rounded(px(7.))
-                                            .cursor_pointer()
-                                            .bg(p.system_blue_soft_bg)
-                                            .text_size(px(type_scale::CAPTION))
-                                            .font_medium()
-                                            .text_color(p.system_blue_soft_text)
-                                            .hover(move |s| s.bg(p.system_blue_soft_hover))
-                                            .active(|s| s.opacity(0.78))
-                                            .ui_text("粘贴")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.paste_from_clipboard(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("form-format")
-                                            .px_2p5()
-                                            .h(px(28.))
-                                            .flex()
-                                            .items_center()
-                                            .rounded(px(7.))
-                                            .cursor_pointer()
-                                            .bg(p.system_blue_soft_bg)
-                                            .text_size(px(type_scale::CAPTION))
-                                            .font_medium()
-                                            .text_color(p.system_blue_soft_text)
-                                            .hover(move |s| s.bg(p.system_blue_soft_hover))
-                                            .active(|s| s.opacity(0.78))
-                                            .ui_text("格式化")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.format_json(window, cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .px_2p5()
-                            .py_2()
-                            .rounded(px(10.))
-                            .bg(p.code_bg)
-                            .border_1()
-                            .border_color(p.input_border)
-                            .child(
-                                Textarea::new(&self.json_input)
-                                    .h(px(176.))
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .font_family(mono_font)
-                                    .text_size(px(type_scale::CAPTION)),
-                            ),
-                    ),
-            )
-            .when_some(self.parsed_preview.clone(), |el, preview| {
+            .child(body)
+            .when_some(show_preview, |el, preview| {
                 el.child(match preview {
                     Ok(meta) => {
                         let mut parts = vec![meta.auth_mode];
@@ -1428,5 +2272,67 @@ impl Render for TotpFormView {
                         .into_any_element(),
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn api_key_form_round_trips_for_all_three_providers() {
+        // Codex (third-party relay with Base URL + model)
+        let codex_json = build_api_key_json(
+            AgentProvider::Codex,
+            "sk-test-codex-123456",
+            "https://aiapi.icloudsky.com/v1",
+            "gpt-5.3-codex",
+            "",
+            false,
+        )
+        .unwrap();
+        let meta = provider::parse_auth_json(AgentProvider::Codex, &codex_json).unwrap();
+        assert_eq!(meta.auth_mode, "API Key");
+        assert_eq!(meta.email.as_deref(), Some("aiapi.icloudsky.com"));
+        let extracted = extract_api_key_fields(AgentProvider::Codex, &codex_json).unwrap();
+        assert_eq!(extracted.api_key, "sk-test-codex-123456");
+        assert_eq!(extracted.base_url, "https://aiapi.icloudsky.com/v1");
+        assert_eq!(extracted.model, "gpt-5.3-codex");
+
+        // Claude Code (relay with Base URL & model)
+        let cc_json = build_api_key_json(
+            AgentProvider::ClaudeCode,
+            "sk-ant-relay-987654",
+            "https://relay.example.com/v1",
+            "claude-sonnet-4-6",
+            "",
+            false,
+        )
+        .unwrap();
+        let meta = provider::parse_auth_json(AgentProvider::ClaudeCode, &cc_json).unwrap();
+        assert_eq!(meta.auth_mode, "API Key");
+        assert_eq!(meta.email.as_deref(), Some("relay.example.com"));
+        let extracted = extract_api_key_fields(AgentProvider::ClaudeCode, &cc_json).unwrap();
+        assert_eq!(extracted.api_key, "sk-ant-relay-987654");
+        assert_eq!(extracted.base_url, "https://relay.example.com/v1");
+        assert_eq!(extracted.model, "claude-sonnet-4-6");
+        assert!(extracted.claude_uses_auth_token);
+
+        // OpenCode
+        let oc_json = build_api_key_json(
+            AgentProvider::OpenCode,
+            "sk-ds-5555555555",
+            "",
+            "",
+            "deepseek",
+            false,
+        )
+        .unwrap();
+        let meta = provider::parse_auth_json(AgentProvider::OpenCode, &oc_json).unwrap();
+        assert_eq!(meta.auth_mode, "API Key");
+        assert_eq!(meta.email.as_deref(), Some("deepseek"));
+        let extracted = extract_api_key_fields(AgentProvider::OpenCode, &oc_json).unwrap();
+        assert_eq!(extracted.vendor, "deepseek");
+        assert_eq!(extracted.api_key, "sk-ds-5555555555");
     }
 }

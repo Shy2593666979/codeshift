@@ -29,7 +29,10 @@ pub(crate) use crate::ui::pages::agent::{
     clean_display_name, render_agent_logo, render_agent_soft_badge, render_agent_solid_badge,
     tier_badge_colors,
 };
-use crate::ui::pages::{agy as agy_page, cli as cli_page, migration, schedule::SchedulePage, trigger};
+use crate::ui::pages::{
+    agy as agy_page, cli as cli_page, migration, schedule::SchedulePage, trigger,
+    usage as usage_page,
+};
 const SETTING_THEME_MODE: &str = "theme_mode";
 pub(crate) const SETTING_PREVENT_SLEEP: &str = "prevent_sleep";
 pub(crate) const SETTING_CLOSE_TO_TRAY: &str = "close_to_tray";
@@ -56,6 +59,7 @@ pub(crate) struct CachedQuota {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NavPage {
     Agent(AgentProvider),
+    Usage,
     Totp,
     Schedule,
     Trigger,
@@ -76,6 +80,7 @@ pub struct CodeShiftApp {
     pub(crate) schedule: SchedulePage,
     pub(crate) trigger: trigger::Page,
     pub(crate) migration: migration::Page,
+    pub(crate) usage: usage_page::Page,
     pub(crate) cli: cli_page::Page,
     pub(crate) agy: agy_page::Page,
     pub(crate) sidebar: crate::ui::sidebar::SidebarState,
@@ -126,6 +131,7 @@ impl CodeShiftApp {
         }
         let start_page = match std::env::var("CODESWITCHER_PAGE").ok().as_deref() {
             Some("settings") => NavPage::Settings,
+            Some("usage") => NavPage::Usage,
             Some("migration") => NavPage::Migration,
             Some("cli") => NavPage::Cli,
             Some("trigger") => NavPage::Trigger,
@@ -139,7 +145,8 @@ impl CodeShiftApp {
         };
         let last_agent = match start_page {
             NavPage::Agent(p) => p,
-            NavPage::Totp
+            NavPage::Usage
+            | NavPage::Totp
             | NavPage::Schedule
             | NavPage::Trigger
             | NavPage::Migration
@@ -240,6 +247,7 @@ impl CodeShiftApp {
         let sidebar = crate::ui::sidebar::SidebarState::load(&db);
         let mut app = Self {
             migration: migration::Page::default(),
+            usage: usage_page::Page::default(),
             trigger: trigger::Page::new(&db),
             agy: agy_page::Page::new(window,cx),cli: cli_page::Page::new(&db, window, cx),
             schedule: SchedulePage::new(window, cx),
@@ -273,6 +281,7 @@ impl CodeShiftApp {
             app.schedule.error = err.to_string();
         }
         if start_page == NavPage::Migration { app.scan_storage(cx); }
+        if start_page == NavPage::Usage { app.scan_usage(false, cx); }
         if start_page == NavPage::Schedule {
             app.load_sessions(cx);
         }
@@ -290,7 +299,8 @@ impl CodeShiftApp {
         let what = std::env::var("CODESWITCHER_OPEN").unwrap_or_default();
         let active_agent = match self.page {
             NavPage::Agent(p) => p,
-            NavPage::Totp
+            NavPage::Usage
+            | NavPage::Totp
             | NavPage::Schedule
             | NavPage::Trigger
             | NavPage::Migration
@@ -408,6 +418,7 @@ impl CodeShiftApp {
         if self.page != page {
             if page == NavPage::Settings { self.refresh_settings_state(); }
             if page == NavPage::Migration { self.scan_storage(cx); }
+            if page == NavPage::Usage { self.scan_usage(false, cx); }
             self.page = page;
             if page == NavPage::Schedule { self.load_sessions(cx); }
             if page == NavPage::Trigger { self.refresh_quotas_for(AgentProvider::Codex,cx); }
@@ -575,13 +586,14 @@ impl CodeShiftApp {
             "2" => self.set_page(NavPage::Agent(AgentProvider::ClaudeCode), cx),
             "3" => self.set_page(NavPage::Agent(AgentProvider::OpenCode), cx),
             "8" => self.set_page(NavPage::Migration, cx),
+            "9" => self.set_page(NavPage::Usage, cx),
             "7" => self.set_page(NavPage::Cli, cx),
             "6" => self.set_page(NavPage::Trigger, cx),
             "5" => self.set_page(NavPage::Schedule, cx),
             "4" => self.set_page(NavPage::Totp, cx),
             "," => self.set_page(NavPage::Settings, cx),
             "b" => self.toggle_sidebar(cx),
-            "f" if !matches!(self.page, NavPage::Trigger | NavPage::Migration | NavPage::Cli | NavPage::Settings) => {
+            "f" if !matches!(self.page, NavPage::Usage | NavPage::Trigger | NavPage::Migration | NavPage::Cli | NavPage::Settings) => {
                 let focus = if self.page == NavPage::Schedule {
                     self.schedule.filter.focus_handle(cx)
                 } else {
@@ -593,7 +605,7 @@ impl CodeShiftApp {
             "n" => match self.page {
                 NavPage::Agent(agent) => self.open_account_dialog(agent, None, None, window, cx),
                 NavPage::Cli => self.edit_cli(None, window, cx),
-                NavPage::Migration | NavPage::Trigger | NavPage::Settings => {},
+                NavPage::Usage | NavPage::Migration | NavPage::Trigger | NavPage::Settings => {},
                 NavPage::Schedule => self.show_editor(window, cx),
                 NavPage::Totp => self.open_totp_dialog(None, None, window, cx),
             },
@@ -783,6 +795,7 @@ impl Render for CodeShiftApp {
             NavPage::Agent(AgentProvider::Agy) => self.render_agy(pane_width, cx).into_any_element(),
             NavPage::Agent(agent) => self.render_agent_page(agent, pane_width, cx).into_any_element(),
             NavPage::Migration => self.render_storage(f32::from(window.viewport_size().height) < 620., cx).into_any_element(),
+            NavPage::Usage => self.render_usage(pane_width, cx).into_any_element(),
             NavPage::Cli => self.render_cli(cx).into_any_element(),
             NavPage::Trigger => self.render_trigger(cx).into_any_element(),
             NavPage::Schedule => self.render_schedule(pane_width, f32::from(window.viewport_size().height), cx).into_any_element(),

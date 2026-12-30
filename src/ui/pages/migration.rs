@@ -16,6 +16,7 @@ pub(crate) struct Page {
     review: Option<Review>,
     rows: Vec<Row>,
     busy: bool,
+    spin_gen: u64,
     pub(crate) moving: bool,
     message: String,
     failed: bool,
@@ -23,18 +24,31 @@ pub(crate) struct Page {
 
 impl CodeShiftApp {
     pub(crate) fn scan_storage(&mut self, cx: &mut Context<Self>) {
+        self.scan_storage_inner(false, cx);
+    }
+
+    fn scan_storage_inner(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.migration.busy {
             return;
         }
         self.migration.review = None;
         self.migration.busy = true;
+        self.migration.spin_gen = self.migration.spin_gen.wrapping_add(1);
         let sources = locations(&self.db);
+        let started = Instant::now();
         cx.notify();
         cx.spawn(async move |weak, cx| {
             let rows = cx
                 .background_executor()
                 .spawn(async move { sources.into_iter().map(scan).collect() })
                 .await;
+            if manual {
+                let min_spin = Duration::from_millis(750);
+                let elapsed = started.elapsed();
+                if elapsed < min_spin {
+                    cx.background_executor().timer(min_spin - elapsed).await;
+                }
+            }
             let _ = weak.update(cx, |this, cx| {
                 this.migration.rows = rows;
                 this.migration.busy = false;
@@ -679,22 +693,45 @@ impl CodeShiftApp {
                             .ui_text("数据迁移"),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .id("scan-storage")
-                            .rounded(px(8.))
-                            .bg(p.system_blue_soft_bg)
-                            .text_color(p.system_blue_soft_text)
+                            .h(px(36.))
                             .px_3()
-                            .py_2()
-                            .ui_text(if page.busy {
-                                "处理中…"
-                            } else {
-                                "重新扫描"
-                            })
+                            .gap_1p5()
+                            .items_center()
+                            .rounded(px(9.))
+                            .bg(p.secondary_fill)
+                            .text_size(px(type_scale::CAPTION))
+                            .font_medium()
+                            .text_color(p.label_primary)
                             .when(!page.busy, |e| {
                                 e.cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| this.scan_storage(cx)))
-                            }),
+                                    .hover(move |s| s.bg(p.secondary_fill_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.scan_storage_inner(true, cx)
+                                    }))
+                            })
+                            .child(if page.busy {
+                                Icon::default()
+                                    .path("icons/refresh.svg")
+                                    .size(px(15.))
+                                    .with_animation(
+                                        ("storage-refresh-spin", page.spin_gen),
+                                        Animation::new(Duration::from_millis(1050)).repeat(),
+                                        |this, delta| {
+                                            this.transform(Transformation::rotate(percentage(
+                                                delta.clamp(0., 1.),
+                                            )))
+                                        },
+                                    )
+                                    .into_any_element()
+                            } else {
+                                Icon::default()
+                                    .path("icons/refresh.svg")
+                                    .size(px(15.))
+                                    .into_any_element()
+                            })
+                            .ui_text("刷新"),
                     ),
             )
             .child(

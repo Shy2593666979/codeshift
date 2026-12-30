@@ -115,6 +115,21 @@ pub fn parse_auth_json(raw: &str) -> Result<ParsedAuthMeta> {
         .filter(|s| !s.is_empty())
         .map(mask_secret);
 
+    if email.is_none() {
+        email = value
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .and_then(extract_url_host);
+    }
+    if plan_type.is_none() {
+        plan_type = value
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+    }
+
     let raw_auth_mode = value
         .get("auth_mode")
         .and_then(|v| v.as_str())
@@ -197,6 +212,11 @@ pub fn read_disk_auth() -> DiskAuthState {
         }
     };
 
+    read_disk_auth_in_dir(path.parent().unwrap_or(Path::new(".")))
+}
+
+fn read_disk_auth_in_dir(dir: &Path) -> DiskAuthState {
+    let path = dir.join("auth.json");
     if !path.exists() {
         return DiskAuthState {
             path,
@@ -208,22 +228,25 @@ pub fn read_disk_auth() -> DiskAuthState {
     }
 
     match fs::read_to_string(&path) {
-        Ok(raw) => match parse_auth_json(&raw) {
-            Ok(meta) => DiskAuthState {
-                path,
-                exists: true,
-                raw_json: Some(raw),
-                meta: Some(meta),
-                error: None,
-            },
-            Err(err) => DiskAuthState {
-                path,
-                exists: true,
-                raw_json: Some(raw),
-                meta: None,
-                error: Some(err.to_string()),
-            },
-        },
+        Ok(raw) => {
+            let effective_raw = enrich_raw_with_relay_config(dir, &raw).unwrap_or_else(|| raw.clone());
+            match parse_auth_json(&effective_raw) {
+                Ok(meta) => DiskAuthState {
+                    path,
+                    exists: true,
+                    raw_json: Some(effective_raw),
+                    meta: Some(meta),
+                    error: None,
+                },
+                Err(err) => DiskAuthState {
+                    path,
+                    exists: true,
+                    raw_json: Some(raw),
+                    meta: None,
+                    error: Some(err.to_string()),
+                },
+            }
+        }
         Err(err) => DiskAuthState {
             path,
             exists: true,
@@ -235,21 +258,50 @@ pub fn read_disk_auth() -> DiskAuthState {
 }
 
 pub fn write_disk_auth(raw_json: &str, backup_dir: &Path) -> Result<ParsedAuthMeta> {
-    let meta = parse_auth_json(raw_json)?;
     let target_path = codex_auth_path()?;
     let parent_dir = target_path
         .parent()
         .context("无法解析 .codex 目录路径")?;
+    write_disk_auth_in_dir(parent_dir, raw_json, backup_dir)
+}
+
+fn write_disk_auth_in_dir(
+    parent_dir: &Path,
+    raw_json: &str,
+    backup_dir: &Path,
+) -> Result<ParsedAuthMeta> {
+    let meta = parse_auth_json(raw_json)?;
+    let target_path = parent_dir.join("auth.json");
 
     fs::create_dir_all(parent_dir)
         .with_context(|| format!("创建目录失败: {}", parent_dir.display()))?;
 
     // Backup existing auth.json before overwriting
     if target_path.exists() {
-        backup_existing_auth(&target_path,backup_dir).context("备份失败，已保留原凭证")?;
+        backup_existing_auth(&target_path, backup_dir).context("备份失败，已保留原凭证")?;
     }
 
-    let payload = format!("{}\n", meta.pretty_json);
+    let mut disk_value: Value = serde_json::from_str(&meta.pretty_json)?;
+    let base_url = disk_value
+        .get("base_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let model = disk_value
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    // Strip relay metadata from auth.json so Codex only sees standard auth fields.
+    if let Some(obj) = disk_value.as_object_mut() {
+        obj.remove("base_url");
+        obj.remove("model");
+    }
+
+    let payload = format!("{}\n", serde_json::to_string_pretty(&disk_value)?);
     let tmp_path = parent_dir.join(format!(
         "auth.json.codeswitcher-{}.tmp",
         std::process::id()
@@ -263,7 +315,200 @@ pub fn write_disk_auth(raw_json: &str, backup_dir: &Path) -> Result<ParsedAuthMe
         return Err(rename_err).context("无法原子替换 auth.json，已保留原凭证");
     }
 
+    sync_relay_config(parent_dir, base_url.as_deref(), model.as_deref())?;
+
     Ok(meta)
+}
+
+const RELAY_PROVIDER_ID: &str = "codeshift_relay";
+const PREV_PROVIDER_COMMENT: &str = "# codeshift_prev_provider = ";
+const RELAY_MODEL_COMMENT: &str = "# codeshift_relay_model = ";
+
+fn read_active_relay_from_config(dir: &Path) -> Option<(String, Option<String>)> {
+    let raw = fs::read_to_string(dir.join("config.toml")).ok()?;
+    let table = raw.trim_start_matches('\u{feff}').parse::<toml::Table>().ok()?;
+    if table.get("model_provider").and_then(|v| v.as_str()) != Some(RELAY_PROVIDER_ID) {
+        return None;
+    }
+    let base_url = table
+        .get("model_providers")
+        .and_then(|v| v.as_table())
+        .and_then(|t| t.get(RELAY_PROVIDER_ID))
+        .and_then(|v| v.as_table())
+        .and_then(|t| t.get("base_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let explicit_model = raw.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix(RELAY_MODEL_COMMENT)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
+    Some((base_url, explicit_model))
+}
+
+fn enrich_raw_with_relay_config(dir: &Path, raw_auth: &str) -> Option<String> {
+    let (base_url, model) = read_active_relay_from_config(dir)?;
+    let mut val: Value = serde_json::from_str(raw_auth.trim()).ok()?;
+    let obj = val.as_object_mut()?;
+    if obj.contains_key("tokens") {
+        return None;
+    }
+    obj.insert("base_url".to_string(), Value::String(base_url));
+    if let Some(m) = model {
+        obj.insert("model".to_string(), Value::String(m));
+    }
+    serde_json::to_string_pretty(&val).ok()
+}
+
+fn sync_relay_config(dir: &Path, base_url: Option<&str>, model: Option<&str>) -> Result<()> {
+    let cfg_path = dir.join("config.toml");
+    let existing = match fs::read_to_string(&cfg_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if base_url.is_none() {
+                return Ok(());
+            }
+            String::new()
+        }
+        Err(e) => return Err(e).context("无法读取 Codex config.toml"),
+    };
+
+    let section_header = format!("[model_providers.{RELAY_PROVIDER_ID}]");
+    let mut saved_prev_provider: Option<String> = None;
+    let mut current_top_provider: Option<String> = None;
+
+    let mut lines_out: Vec<String> = Vec::new();
+    let mut in_top = true;
+    let mut skipping_relay_section = false;
+
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_top = false;
+            if trimmed == section_header {
+                skipping_relay_section = true;
+                continue;
+            } else {
+                skipping_relay_section = false;
+            }
+        }
+        if skipping_relay_section {
+            continue;
+        }
+        if let Some(prev) = trimmed.strip_prefix(PREV_PROVIDER_COMMENT) {
+            let p = prev.trim();
+            if !p.is_empty() {
+                saved_prev_provider = Some(p.to_string());
+            }
+            continue;
+        }
+        if trimmed.starts_with(RELAY_MODEL_COMMENT) {
+            continue;
+        }
+        if in_top {
+            if let Some(rest) = trimmed.strip_prefix("model_provider") {
+                if let Some(eq) = rest.trim_start().strip_prefix('=') {
+                    let val = eq.trim().trim_matches('"').trim_matches('\'').to_string();
+                    current_top_provider = Some(val);
+                    continue;
+                }
+            }
+            if base_url.is_some() && model.is_some() {
+                if let Some(rest) = trimmed.strip_prefix("model") {
+                    if rest.trim_start().starts_with('=') {
+                        continue;
+                    }
+                }
+            }
+        }
+        lines_out.push(raw_line.to_string());
+    }
+
+    let first_section_idx = lines_out
+        .iter()
+        .position(|l| {
+            let t = l.trim();
+            t.starts_with('[') && t.ends_with(']')
+        })
+        .unwrap_or(lines_out.len());
+
+    let mut top_inserts: Vec<String> = Vec::new();
+    if let Some(url) = base_url {
+        let prev_to_remember = saved_prev_provider.or_else(|| {
+            current_top_provider
+                .clone()
+                .filter(|p| p != RELAY_PROVIDER_ID)
+        });
+        if let Some(prev) = prev_to_remember {
+            top_inserts.push(format!("{PREV_PROVIDER_COMMENT}{prev}"));
+        }
+        top_inserts.push(format!("model_provider = \"{RELAY_PROVIDER_ID}\""));
+        if let Some(m) = model {
+            top_inserts.push(format!("model = {}", serde_json::to_string(m)?));
+        }
+        for (offset, line) in top_inserts.into_iter().enumerate() {
+            lines_out.insert(first_section_idx + offset, line);
+        }
+        while lines_out.last().is_some_and(|l| l.trim().is_empty()) {
+            lines_out.pop();
+        }
+        if !lines_out.is_empty() {
+            lines_out.push(String::new());
+        }
+        lines_out.push(section_header);
+        lines_out.push(format!("name = \"{RELAY_PROVIDER_ID}\""));
+        lines_out.push("wire_api = \"responses\"".to_string());
+        lines_out.push("requires_openai_auth = true".to_string());
+        lines_out.push(format!("base_url = {}", serde_json::to_string(url)?));
+        if let Some(m) = model {
+            lines_out.push(format!("{RELAY_MODEL_COMMENT}{m}"));
+        }
+    } else {
+        let restored = if current_top_provider.as_deref() == Some(RELAY_PROVIDER_ID) {
+            saved_prev_provider
+        } else {
+            current_top_provider
+        };
+        if let Some(prev) = restored {
+            lines_out.insert(
+                first_section_idx,
+                format!("model_provider = {}", serde_json::to_string(&prev)?),
+            );
+        }
+    }
+
+    let rendered = format!("{}\n", lines_out.join("\n").trim_end());
+    let tmp_path = dir.join(format!(
+        "config.toml.codeswitcher-{}.tmp",
+        std::process::id()
+    ));
+    fs::write(&tmp_path, rendered.as_bytes()).context("写入临时 config.toml 失败")?;
+    if let Err(err) = fs::rename(&tmp_path, &cfg_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).context("替换 Codex config.toml 失败");
+    }
+    Ok(())
+}
+
+fn extract_url_host(raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let host = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(host.to_string())
 }
 
 fn backup_existing_auth(target_path: &Path, backup_dir: &Path) -> Result<()> {
@@ -405,5 +650,43 @@ mod tests {
         let meta = parse_auth_json(auth).unwrap();
         assert_eq!(meta.auth_mode, "API Key");
         assert_eq!(meta.api_key_preview.as_deref(), Some("sk-pro...cdef"));
+    }
+
+    #[test]
+    fn codex_relay_round_trip_preserves_and_restores_config_toml() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let backups = dir.join("backups");
+        fs::write(
+            dir.join("config.toml"),
+            "approval_policy = \"never\"\nmodel_provider = \"openai_http\"\n\n[projects.\"d:\\\\demo\"]\ntrust_level = \"trusted\"\n",
+        )?;
+
+        let relay = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-relay-1234567890","base_url":"https://aiapi.icloudsky.com/v1","model":"gpt-5.3-codex"}"#;
+        let relay_meta = write_disk_auth_in_dir(dir, relay, &backups)?;
+        assert_eq!(relay_meta.email.as_deref(), Some("aiapi.icloudsky.com"));
+        let disk = read_disk_auth_in_dir(dir);
+        assert_eq!(
+            disk.meta.as_ref().map(|m| m.canonical_hash.as_str()),
+            Some(relay_meta.canonical_hash.as_str())
+        );
+        let cfg = fs::read_to_string(dir.join("config.toml"))?;
+        assert!(cfg.contains("model_provider = \"codeshift_relay\""));
+        assert!(cfg.contains("base_url = \"https://aiapi.icloudsky.com/v1\""));
+        assert!(cfg.contains("[projects.\"d:\\\\demo\"]"));
+
+        // Switching back to standard OAuth restores openai_http cleanly
+        let oauth = r#"{"auth_mode":"chatgpt","tokens":{"account_id":"acc-1"}}"#;
+        let oauth_meta = write_disk_auth_in_dir(dir, oauth, &backups)?;
+        let disk2 = read_disk_auth_in_dir(dir);
+        assert_eq!(
+            disk2.meta.as_ref().map(|m| m.canonical_hash.as_str()),
+            Some(oauth_meta.canonical_hash.as_str())
+        );
+        let cfg2 = fs::read_to_string(dir.join("config.toml"))?;
+        assert!(cfg2.contains("model_provider = \"openai_http\""));
+        assert!(!cfg2.contains("[model_providers.codeshift_relay]"));
+        assert!(cfg2.contains("[projects.\"d:\\\\demo\"]"));
+        Ok(())
     }
 }

@@ -6,3 +6,4 @@ pub(super) mod schedule;
 pub(super) mod settings;
 pub(super) mod totp;
 pub(super) mod trigger;
+pub(super) mod usage;
