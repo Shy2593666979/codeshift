@@ -34,7 +34,9 @@ icon_assets!(
         ArrowRight,
         HardDrive,
         Files,
-        Ellipsis
+        Ellipsis,
+        AppWindowMac,
+        LogOut
     ]
 );
 
@@ -120,9 +122,16 @@ impl AssetSource for AppAssets {
 }
 
 fn main() {
+    let demo_mode = quota::is_demo_mode();
+    let start_in_tray = !demo_mode && std::env::args().any(|a| a == "--tray");
+
+    if !demo_mode && crate::core::services::tray::activate_existing_instance() {
+        return;
+    }
+
     gpui_kit::application()
         .with_assets(AppAssets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             palette::apply_theme(false, None, cx);
 
@@ -134,12 +143,48 @@ fn main() {
                 ..TitleBar::window_options()
             };
 
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("CodeShift");
-                cx.new(|cx| CodeShiftApp::new(window, cx))
+                let view = cx.new(|cx| CodeShiftApp::new(window, cx));
+                if !demo_mode {
+                    let close_to_tray = view.read(cx).close_to_tray;
+                    let is_dark = view.read(cx).is_dark;
+                    crate::core::services::tray::set_dark_mode(is_dark);
+                    let main_hwnd = crate::core::services::tray::find_current_thread_main_hwnd();
+                    let (menu_tx, menu_rx) = std::sync::mpsc::channel::<(f32, f32)>();
+                    let menu_rx = std::sync::Arc::new(std::sync::Mutex::new(menu_rx));
+                    cx.spawn(async move |cx| {
+                        loop {
+                            let rx_ref = menu_rx.clone();
+                            let next = cx
+                                .background_executor()
+                                .spawn(async move { rx_ref.lock().ok()?.recv().ok() })
+                                .await;
+                            let Some((x, y)) = next else { break };
+                            cx.update(|cx| crate::ui::tray_menu::open_tray_popup(x, y, cx));
+                        }
+                    })
+                    .detach();
+                    crate::core::services::tray::start(main_hwnd, close_to_tray, menu_tx);
+                    if start_in_tray {
+                        crate::core::services::tray::hide_main_window();
+                    }
+                    window.on_window_should_close(cx, |_window, _cx| {
+                        if crate::core::services::tray::should_allow_close() {
+                            crate::core::services::tray::shutdown();
+                            true
+                        } else {
+                            crate::core::services::tray::hide_main_window();
+                            false
+                        }
+                    });
+                }
+                view
             })
             .detach_and_log_err(cx);
 
-            cx.activate(true);
+            if !start_in_tray {
+                cx.activate(true);
+            }
         });
 }

@@ -75,7 +75,7 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
         }
         let res = if enabled {
             let exe = std::env::current_exe().context("无法获取当前程序路径")?;
-            let quoted = format!("\"{}\"", exe.display());
+            let quoted = format!("\"{}\" --tray", exe.display());
             let data = to_wide(&quoted);
             let bytes_len = (data.len() * std::mem::size_of::<u16>()) as u32;
             let err = RegSetValueExW(

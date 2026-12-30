@@ -32,6 +32,7 @@ pub(crate) use crate::ui::pages::agent::{
 use crate::ui::pages::{agy as agy_page, cli as cli_page, migration, schedule::SchedulePage, trigger};
 const SETTING_THEME_MODE: &str = "theme_mode";
 pub(crate) const SETTING_PREVENT_SLEEP: &str = "prevent_sleep";
+pub(crate) const SETTING_CLOSE_TO_TRAY: &str = "close_to_tray";
 pub(crate) const SIDEBAR_WIDTH: f32 = 196.;
 
 // Keep text sizes independent of the rem scale used for spacing and controls.
@@ -96,6 +97,7 @@ pub struct CodeShiftApp {
     pub(crate) filter: AccountFilter,
     pub(crate) is_dark: bool,
     pub(crate) autostart: bool,
+    pub(crate) close_to_tray: bool,
     pub(crate) prevent_sleep: bool,
     _subscriptions: Vec<Subscription>,
     _ticker: Task<()>,
@@ -213,6 +215,10 @@ impl CodeShiftApp {
         } else {
             crate::core::services::system::is_autostart_enabled()
         };
+        let close_to_tray = db
+            .get_setting(SETTING_CLOSE_TO_TRAY)
+            .map(|v| v != "0")
+            .unwrap_or(true);
         let prevent_sleep = db
             .get_setting(SETTING_PREVENT_SLEEP)
             .map(|v| v == "1")
@@ -246,6 +252,7 @@ impl CodeShiftApp {
             filter: AccountFilter::All,
             is_dark,
             autostart,
+            close_to_tray,
             prevent_sleep,
             _subscriptions: vec![sub],
             _ticker: ticker,
@@ -488,6 +495,7 @@ impl CodeShiftApp {
         }
         self.is_dark = dark;
         palette::apply_theme(dark, Some(window), cx);
+        crate::core::services::tray::set_dark_mode(dark);
         let _ = self
             .db
             .set_setting(SETTING_THEME_MODE, if dark { "dark" } else { "light" });

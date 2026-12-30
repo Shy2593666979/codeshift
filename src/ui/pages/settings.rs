@@ -1,4 +1,4 @@
-use crate::core::services::system;
+use crate::core::services::{system, tray};
 use crate::ui::app::*;
 
 const REPO_URL: &str = "https://github.com/Shy2593666979/codeshift";
@@ -59,6 +59,30 @@ impl CodeShiftApp {
                 window.push_notification(Notification::error(err.to_string()), cx);
             }
         }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_close_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = !self.close_to_tray;
+        if let Err(err) = self
+            .db
+            .set_setting(SETTING_CLOSE_TO_TRAY, if next { "1" } else { "0" })
+        {
+            window.push_notification(Notification::error(err.to_string()), cx);
+            return;
+        }
+        self.close_to_tray = next;
+        if !quota::is_demo_mode() {
+            tray::set_close_to_tray(next);
+        }
+        window.push_notification(
+            Notification::success(if next {
+                "关闭窗口时将最小化到系统托盘"
+            } else {
+                "关闭窗口时将直接退出应用"
+            }),
+            cx,
+        );
         cx.notify();
     }
 
@@ -207,6 +231,19 @@ impl CodeShiftApp {
                                         &p,
                                         cx.listener(|this, _, window, cx| {
                                             this.toggle_autostart(window, cx);
+                                        }),
+                                    )),
+                            )
+                            .child(div().mx_4().h(px(1.)).bg(p.hairline))
+                            .child(
+                                row()
+                                    .child(div().font_medium().ui_text("关闭窗口时最小化到托盘"))
+                                    .child(render_ios_switch(
+                                        "set-close-to-tray",
+                                        self.close_to_tray,
+                                        &p,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.toggle_close_to_tray(window, cx);
                                         }),
                                     )),
                             )
