@@ -1,5 +1,6 @@
 use crate::core::services::migration::{
-    Row, check_target, display, locations, migrate, scan, sibling, size,
+    Location, MoveProgress, Row, Stats, check_target, display, locations, migrate_with_progress,
+    running_process_count, scan, sibling, size, stop_agent_processes,
 };
 use crate::ui::app::*;
 use std::path::PathBuf;
@@ -10,6 +11,12 @@ struct Review {
     keep: bool,
     expanded: bool,
     error: String,
+    progress_pct: u8,
+    progress_phase: &'static str,
+    run_error: String,
+    run_notice: String,
+    blocked_agent: Option<AgentProvider>,
+    stopping: bool,
 }
 #[derive(Default)]
 pub(crate) struct Page {
@@ -20,6 +27,50 @@ pub(crate) struct Page {
     pub(crate) moving: bool,
     message: String,
     failed: bool,
+}
+
+impl Page {
+    pub(crate) fn set_demo_review(&mut self, moving: bool) {
+        let row = Row {
+            loc: Location {
+                agent: AgentProvider::Codex,
+                name: "Codex".into(),
+                path: PathBuf::from(r"C:\Users\demo\.codex"),
+            },
+            link: None,
+            stats: Stats {
+                sizes: [
+                    1_024 * 1024 * 968,
+                    1_024 * 1024 * 553,
+                    1_024 * 1024 * 130,
+                    1_024 * 1024 * 2200,
+                ],
+                files: 7864,
+                links: 0,
+            },
+            error: String::new(),
+        };
+        self.moving = moving;
+        self.busy = moving;
+        self.review = Some(Review {
+            row,
+            dest: Some(PathBuf::from(r"D:\AI-Data\Codex")),
+            backup: PathBuf::from(r"C:\Users\demo\.codex.codeswitcher-bak"),
+            keep: true,
+            expanded: false,
+            error: String::new(),
+            progress_pct: if moving { 46 } else { 0 },
+            progress_phase: if moving { "正在复制数据文件…" } else { "" },
+            run_error: if moving {
+                String::new()
+            } else {
+                "检测到 Codex 仍在后台运行（5 个进程），请退出或点击「全部关闭」后重试".into()
+            },
+            run_notice: String::new(),
+            blocked_agent: (!moving).then_some(AgentProvider::Codex),
+            stopping: false,
+        });
+    }
 }
 
 impl CodeShiftApp {
@@ -64,7 +115,8 @@ impl CodeShiftApp {
         let p = self.palette();
         let row = &review.row;
         let restore = row.link.is_some();
-        let busy = self.migration.busy;
+        let moving = self.migration.moving;
+        let busy = self.migration.busy || moving;
         let blocked = self.cli.busy || self.codex_busy.is_some();
         let ready = review.dest.is_some() && !busy && !blocked && review.error.is_empty();
         let from = display(row.link.as_deref().unwrap_or(&row.loc.path));
@@ -98,10 +150,13 @@ impl CodeShiftApp {
                     .bg(p.group_bg)
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p.secondary_fill_hover))
-                    .child(Icon::new(LucideIcon::ChevronLeft).size(px(18.)))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_review(cx))),
+                    .when(!moving, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(p.secondary_fill_hover))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_review(cx)))
+                    })
+                    .when(moving, |el| el.opacity(0.45))
+                    .child(Icon::new(LucideIcon::ChevronLeft).size(px(18.))),
             )
             .child(
                 div()
@@ -233,13 +288,14 @@ impl CodeShiftApp {
                                 })
                                 .font_semibold()
                                 .child(Icon::new(LucideIcon::Folder).size(px(15.)))
-                                .ui_text(if busy {
+                                .ui_text(if busy && !moving {
                                     "选择中…"
                                 } else if review.dest.is_some() {
                                     "更改位置"
                                 } else {
                                     "选择文件夹"
                                 })
+                                .when(moving, |e| e.opacity(0.45))
                                 .when(!busy, |e| {
                                     e.cursor_pointer()
                                         .hover(move |s| {
@@ -362,7 +418,6 @@ impl CodeShiftApp {
             let keep = review.keep;
             let toggle = h_flex()
                 .id("keep-original")
-                .cursor_pointer()
                 .w(px(42.))
                 .h(px(24.))
                 .p(px(3.))
@@ -376,13 +431,16 @@ impl CodeShiftApp {
                     rgb(0xCBD3DF).into()
                 })
                 .when(keep, |e| e.justify_end())
+                .when(moving, |e| e.opacity(0.5))
                 .child(div().rounded_full().size(px(18.)).bg(rgb(0xffffff)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(r) = &mut this.migration.review {
-                        r.keep = !r.keep;
-                        cx.notify()
-                    }
-                }));
+                .when(!moving, |e| {
+                    e.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(r) = &mut this.migration.review {
+                            r.keep = !r.keep;
+                            cx.notify()
+                        }
+                    }))
+                });
             settings = settings.child(div().h(px(1.)).mx_5().bg(p.hairline)).child(
                 h_flex()
                     .items_center()
@@ -442,6 +500,147 @@ impl CodeShiftApp {
                     .child(toggle),
             );
         }
+        let status_panel: Option<AnyElement> = if moving {
+            let pct = review.progress_pct.min(100);
+            let phase = if review.progress_phase.is_empty() {
+                "正在迁移…"
+            } else {
+                review.progress_phase
+            };
+            Some(
+                card()
+                    .px_5()
+                    .py_4()
+                    .gap_2p5()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::default()
+                                            .path("icons/refresh.svg")
+                                            .size(px(15.))
+                                            .text_color(p.system_blue_soft_text)
+                                            .with_animation(
+                                                "migration-moving-spin",
+                                                Animation::new(Duration::from_millis(1050))
+                                                    .repeat(),
+                                                |this, delta| {
+                                                    this.transform(Transformation::rotate(
+                                                        percentage(delta.clamp(0., 1.)),
+                                                    ))
+                                                },
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_semibold()
+                                            .text_size(px(type_scale::BODY))
+                                            .ui_text(phase),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_bold()
+                                    .text_color(p.system_blue_soft_text)
+                                    .child(format!("{pct}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(p.progress_track)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative((pct as f32 / 100.0).clamp(0.02, 1.0)))
+                                    .rounded_full()
+                                    .bg(p.accent_fill),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        } else if !review.run_error.is_empty() {
+            let blocked_agent = review.blocked_agent;
+            let stopping = review.stopping;
+            Some(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(12.))
+                    .bg(p.system_red_soft_bg)
+                    .border_1()
+                    .border_color(p.system_red.opacity(0.24))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(p.label_primary)
+                            .ui_text(review.run_error.clone()),
+                    )
+                    .when_some(blocked_agent, |el, agent| {
+                        el.child(
+                            div()
+                                .id("review-stop-blocked-processes")
+                                .flex_shrink_0()
+                                .h(px(32.))
+                                .px_3p5()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(8.))
+                                .bg(p.red_fill)
+                                .text_size(px(type_scale::CAPTION))
+                                .font_semibold()
+                                .text_color(rgb(0xFFFFFF))
+                                .when(!stopping, |b| {
+                                    b.cursor_pointer()
+                                        .hover(move |s| s.bg(p.red_fill_hover))
+                                        .active(|s| s.opacity(0.84))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.stop_blocked_processes(agent, cx);
+                                        }))
+                                })
+                                .when(stopping, |b| b.opacity(0.65))
+                                .ui_text(if stopping { "关闭中…" } else { "全部关闭" }),
+                        )
+                    })
+                    .into_any_element(),
+            )
+        } else if !review.run_notice.is_empty() {
+            Some(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(12.))
+                    .bg(p.system_green_soft_bg)
+                    .border_1()
+                    .border_color(p.system_green.opacity(0.24))
+                    .text_color(p.system_green_soft_text)
+                    .child(Icon::new(IconName::CircleCheck).size(px(15.)))
+                    .child(div().flex_1().min_w_0().ui_text(review.run_notice.clone()))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
         let footer = h_flex()
             .gap_3()
             .items_center()
@@ -457,7 +656,9 @@ impl CodeShiftApp {
                     .flex_1()
                     .text_size(px(type_scale::CAPTION))
                     .text_color(p.label_secondary)
-                    .ui_text(if blocked {
+                    .ui_text(if moving {
+                        "迁移期间请勿关闭应用或启动对应客户端"
+                    } else if blocked {
                         "请等待账号操作完成"
                     } else {
                         "请先退出相关客户端和扩展"
@@ -469,10 +670,13 @@ impl CodeShiftApp {
                     .px_4()
                     .py_2()
                     .rounded(px(9.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p.secondary_fill))
-                    .ui_text("取消")
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_review(cx))),
+                    .when(!moving, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(p.secondary_fill))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_review(cx)))
+                    })
+                    .when(moving, |el| el.opacity(0.45))
+                    .ui_text("取消"),
             )
             .child(
                 h_flex()
@@ -495,14 +699,18 @@ impl CodeShiftApp {
                     } else {
                         p.label_tertiary
                     })
-                    .ui_text(if restore {
-                        "开始迁回"
+                    .ui_text(if moving {
+                        format!("迁移中 {}%", review.progress_pct.min(100))
+                    } else if restore {
+                        "开始迁回".to_string()
                     } else if review.keep {
-                        "开始迁移"
+                        "开始迁移".to_string()
                     } else {
-                        "迁移并删除原副本"
+                        "迁移并删除原副本".to_string()
                     })
-                    .child(Icon::new(LucideIcon::ArrowRight).size(px(15.)))
+                    .when(!moving, |el| {
+                        el.child(Icon::new(LucideIcon::ArrowRight).size(px(15.)))
+                    })
                     .when(ready, |e| {
                         e.cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.start_move(cx)))
@@ -519,6 +727,7 @@ impl CodeShiftApp {
                     .max_w(px(920.))
                     .gap(px(if compact { 12. } else { 16. }))
                     .child(heading)
+                    .when_some(status_panel, |el, panel| el.child(panel))
                     .child(route)
                     .child(settings),
             );
@@ -570,6 +779,12 @@ impl CodeShiftApp {
             keep: true,
             expanded: false,
             error: String::new(),
+            progress_pct: 0,
+            progress_phase: "",
+            run_error: String::new(),
+            run_notice: String::new(),
+            blocked_agent: None,
+            stopping: false,
         });
         self.migration.message.clear();
         cx.notify();
@@ -626,7 +841,7 @@ impl CodeShiftApp {
         if self.migration.busy || quota::is_demo_mode() || self.page != NavPage::Migration {
             return;
         }
-        let Some(review) = self.migration.review.as_ref() else {
+        let Some(review) = self.migration.review.as_mut() else {
             return;
         };
         if !review.error.is_empty() || self.cli.busy || self.codex_busy.is_some() {
@@ -639,25 +854,161 @@ impl CodeShiftApp {
         let link = review.row.link.clone();
         let keep = review.keep;
         let backup = review.backup.clone();
-        let verb = if link.is_some() { "迁回" } else { "迁移" };
-        self.migration.review = None;
+        let agent = loc.agent;
+
+        review.progress_pct = 2;
+        review.progress_phase = "正在检查进程与目标路径…";
+        review.run_error.clear();
+        review.run_notice.clear();
+        review.blocked_agent = None;
+
         self.migration.busy = true;
         self.migration.moving = true;
         self.migration.failed = false;
-        self.migration.message =
-            format!("正在{verb} {}，复制并校验文件中，请勿关闭应用…", loc.name);
+        self.migration.message.clear();
+        cx.notify();
+
+        let progress = MoveProgress::new();
+        let progress_poll = progress.clone();
+        let progress_bg = progress.clone();
+
+        // Smooth progress ticker while migration runs in background
+        cx.spawn(async move |weak, cx| {
+            let mut ticks: u32 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(140))
+                    .await;
+                ticks = ticks.wrapping_add(1);
+                let (base_pct, ceil, phase) = progress_poll.snapshot();
+                let keep_running = weak
+                    .update(cx, |this, cx| {
+                        if !this.migration.moving {
+                            return false;
+                        }
+                        if let Some(r) = &mut this.migration.review {
+                            r.progress_phase = phase;
+                            if r.progress_pct < base_pct {
+                                r.progress_pct = base_pct;
+                            } else if r.progress_pct < ceil && ticks % 2 == 0 {
+                                r.progress_pct += 1;
+                            }
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_running {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |weak, cx| {
+            let (result, has_procs) = cx
+                .background_executor()
+                .spawn(async move {
+                    let res = migrate_with_progress(
+                        &loc,
+                        link.as_deref(),
+                        &dest,
+                        true,
+                        &backup,
+                        keep,
+                        Some(&progress_bg),
+                    );
+                    let procs = res.is_err() && running_process_count(agent) > 0;
+                    (res, procs)
+                })
+                .await;
+
+            match result {
+                Ok(msg) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        if let Some(r) = &mut this.migration.review {
+                            r.progress_pct = 100;
+                            r.progress_phase = "迁移完成";
+                        }
+                        cx.notify();
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(420))
+                        .await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.migration.moving = false;
+                        this.migration.busy = false;
+                        this.migration.review = None;
+                        this.migration.failed = false;
+                        this.migration.message = msg;
+                        this.scan_storage(cx);
+                    });
+                }
+                Err(err) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.migration.moving = false;
+                        this.migration.busy = false;
+                        if let Some(r) = &mut this.migration.review {
+                            r.progress_pct = 0;
+                            r.progress_phase = "";
+                            r.run_error = format!("{err:#}");
+                            r.run_notice.clear();
+                            r.blocked_agent = has_procs.then_some(agent);
+                        } else {
+                            this.migration.failed = true;
+                            this.migration.message = format!("{err:#}");
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn stop_blocked_processes(&mut self, agent: AgentProvider, cx: &mut Context<Self>) {
+        if self.migration.moving || quota::is_demo_mode() {
+            return;
+        }
+        let Some(review) = self.migration.review.as_mut() else {
+            return;
+        };
+        if review.stopping {
+            return;
+        }
+        review.stopping = true;
         cx.notify();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { migrate(&loc, link.as_deref(), &dest, true, &backup, keep) })
+                .spawn(async move { stop_agent_processes(agent) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.migration.moving = false;
-                this.migration.busy = false;
-                this.migration.failed = result.is_err();
-                this.migration.message = result.unwrap_or_else(|e| format!("{e:#}"));
-                this.scan_storage(cx);
+                if let Some(r) = &mut this.migration.review {
+                    r.stopping = false;
+                    match result {
+                        Ok(closed) => {
+                            r.run_error.clear();
+                            r.blocked_agent = None;
+                            r.run_notice = if closed > 0 {
+                                format!(
+                                    "已关闭 {} 个 {} 后台进程，现在可以点击下方「开始迁移」重试。",
+                                    closed,
+                                    agent.display_name()
+                                )
+                            } else {
+                                format!(
+                                    "后台已无运行中的 {} 进程，现在可以直接开始迁移。",
+                                    agent.display_name()
+                                )
+                            };
+                        }
+                        Err(err) => {
+                            r.run_error = format!("{err:#}");
+                        }
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();

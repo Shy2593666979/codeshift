@@ -8,7 +8,42 @@ use std::{
     os::windows::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
 };
+
+pub struct MoveProgress {
+    percent: AtomicU8,
+    ceiling: AtomicU8,
+    phase: Mutex<&'static str>,
+}
+
+impl MoveProgress {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            percent: AtomicU8::new(2),
+            ceiling: AtomicU8::new(10),
+            phase: Mutex::new("正在检查进程与目标路径…"),
+        })
+    }
+
+    pub fn set(&self, percent: u8, ceiling: u8, phase: &'static str) {
+        self.percent.store(percent.min(100), Ordering::Relaxed);
+        self.ceiling.store(ceiling.min(100), Ordering::Relaxed);
+        if let Ok(mut guard) = self.phase.lock() {
+            *guard = phase;
+        }
+    }
+
+    pub fn snapshot(&self) -> (u8, u8, &'static str) {
+        let p = self.percent.load(Ordering::Relaxed);
+        let c = self.ceiling.load(Ordering::Relaxed);
+        let phase = self.phase.lock().map(|g| *g).unwrap_or("迁移中…");
+        (p, c, phase)
+    }
+}
 #[derive(Clone)]
 pub struct Location {
     pub agent: AgentProvider,
@@ -289,24 +324,88 @@ fn ps(a: &Path, b: &Path, script: &str) -> Result<()> {
     );
     Ok(())
 }
-pub fn idle(agent: AgentProvider) -> Result<()> {
-    let names = match agent {
-        AgentProvider::Codex => "codex,codex-desktop",
+fn process_names(agent: AgentProvider) -> &'static str {
+    match agent {
+        AgentProvider::Codex => "codex,codex-desktop,codex-code-mode-host",
         AgentProvider::ClaudeCode => "claude,claude-code",
         AgentProvider::OpenCode => "opencode,opencode-desktop",
         AgentProvider::Agy => "agy,antigravity",
+    }
+}
+
+pub fn running_process_count(agent: AgentProvider) -> usize {
+    let names = process_names(agent);
+    let Ok(mut cmd) = system("WindowsPowerShell/v1.0/powershell.exe") else {
+        return 0;
     };
-    ps(
-        Path::new(""),
-        Path::new(""),
-        &format!("if(Get-Process -Name {names} -ErrorAction SilentlyContinue){{exit 1}};exit 0"),
-    )
-    .with_context(|| {
-        format!(
-            "请退出 {} 客户端、终端进程及相关扩展后重试",
-            agent.display_name()
-        )
-    })
+    let Ok(out) = cmd
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            "(@(Get-Process -Name {names} -ErrorAction SilentlyContinue)).Count"
+        ))
+        .output()
+    else {
+        return 0;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(0)
+}
+
+pub fn idle(agent: AgentProvider) -> Result<()> {
+    let count = running_process_count(agent);
+    ensure!(
+        count == 0,
+        "检测到 {} 仍在后台运行（{} 个进程），请退出或点击「全部关闭」后重试",
+        agent.display_name(),
+        count
+    );
+    Ok(())
+}
+
+pub fn stop_agent_processes(agent: AgentProvider) -> Result<usize> {
+    let before = running_process_count(agent);
+    if before == 0 {
+        return Ok(0);
+    }
+    if agent == AgentProvider::Codex {
+        if let Ok(mut cmd) = crate::scheduler::program(AgentProvider::Codex) {
+            cmd.creation_flags(0x08000000)
+                .args(["app-server", "daemon", "stop"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if let Ok(mut child) = cmd.spawn() {
+                for _ in 0..30 {
+                    if child.try_wait().ok().flatten().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    let names = process_names(agent);
+    if let Ok(mut cmd) = system("WindowsPowerShell/v1.0/powershell.exe") {
+        let _ = cmd
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "Stop-Process -Name {names} -Force -ErrorAction SilentlyContinue"
+            ))
+            .output();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    let remaining = running_process_count(agent);
+    ensure!(
+        remaining == 0,
+        "仍有 {} 个 {} 进程未能关闭，请在任务管理器中手动结束",
+        remaining,
+        agent.display_name()
+    );
+    Ok(before)
 }
 fn junction(link: &Path, target: &Path) -> Result<()> {
     ps(
@@ -372,6 +471,7 @@ pub fn check_target(src: &Path, dest: &Path) -> Result<()> {
     );
     Ok(())
 }
+#[cfg(test)]
 pub fn migrate(
     loc: &Location,
     link: Option<&Path>,
@@ -380,6 +480,24 @@ pub fn migrate(
     backup: &Path,
     keep: bool,
 ) -> Result<String> {
+    migrate_with_progress(loc, link, dest, check_idle, backup, keep, None)
+}
+
+pub fn migrate_with_progress(
+    loc: &Location,
+    link: Option<&Path>,
+    dest: &Path,
+    check_idle: bool,
+    backup: &Path,
+    keep: bool,
+    progress: Option<&MoveProgress>,
+) -> Result<String> {
+    let report = |pct: u8, ceil: u8, phase: &'static str| {
+        if let Some(p) = progress {
+            p.set(pct, ceil, phase);
+        }
+    };
+    report(3, 10, "正在检查进程与目标路径…");
     let src = &loc.path;
     ensure!(
         src.parent() == backup.parent() && backup != src && !backup.try_exists()?,
@@ -427,6 +545,7 @@ pub fn migrate(
     if check_idle {
         idle(loc.agent)?
     }
+    report(8, 14, "正在检查磁盘空间与权限…");
     let bytes = inspect(src, None)?.total();
     ps(src,dest,&format!(r#"
 $d=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:CS_TO))
@@ -445,6 +564,7 @@ $uid=[Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($uid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
 [IO.Directory]::SetAccessControl($env:CS_TO,$acl)
 "#).context("无法保护目标目录的访问权限")?;
+        report(15, 70, "正在复制数据文件…");
         // /SJ must apply only to nested links, never to the source root.
         let copy_from = src.canonicalize()?;
         let mut copy = system("robocopy.exe")?;
@@ -479,7 +599,9 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($uid,'Full
         if check_idle {
             idle(loc.agent)?
         }
+        report(74, 93, "正在校验文件一致性…");
         inspect(src, Some(dest)).context("副本校验失败")?;
+        report(94, 98, "正在创建目录联接并切换…");
         let stage = if link.is_some() {
             dest.to_owned()
         } else {
@@ -488,6 +610,7 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($uid,'Full
             stage
         };
         swap(src, &stage, backup)?;
+        report(100, 100, "迁移完成");
         if let Some(old) = link {
             let _ = fs::remove_dir(backup);
             Ok(format!("已迁回。迁移盘上的副本仍保留在 {}", display(old)))

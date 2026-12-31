@@ -369,6 +369,14 @@ impl CodeShiftApp {
                 self.schedule.choosing = true;
                 cx.notify();
             }
+            "migration_blocked" => {
+                self.migration.set_demo_review(false);
+                cx.notify();
+            }
+            "migration_moving" => {
+                self.migration.set_demo_review(true);
+                cx.notify();
+            }
             _ => {}
         }
     }
