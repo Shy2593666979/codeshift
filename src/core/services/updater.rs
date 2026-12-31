@@ -14,6 +14,8 @@ use std::{
 };
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const REPO_RELEASES_BASE: &str = "https://github.com/Shy2593666979/codeshift/releases";
+const LATEST_RELEASE_WEB: &str = "https://github.com/Shy2593666979/codeshift/releases/latest";
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Shy2593666979/codeshift/releases/latest";
 const INSTALLER_ASSET_NAME: &str = "CodeShift-Setup.exe";
@@ -90,10 +92,7 @@ fn is_trusted_download_url(url: &str) -> bool {
         .strip_prefix("https://")
         .and_then(|s| s.split('/').next())
         .unwrap_or("");
-    matches!(
-        host,
-        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
-    )
+    host == "github.com" || host.ends_with(".githubusercontent.com")
 }
 
 fn parse_release_json(val: &Value) -> Result<ReleaseInfo> {
@@ -161,20 +160,81 @@ fn parse_sha256_for_file(checksums: &str, filename: &str) -> Option<String> {
     None
 }
 
-fn build_client(timeout_secs: u64) -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(timeout_secs))
-        .user_agent(format!("CodeShift/{CURRENT_VERSION}"))
-        .build()
-        .context("无法初始化网络客户端")
+fn release_from_tag(tag: &str) -> Option<ReleaseInfo> {
+    let clean = tag.trim().trim_matches('/');
+    if clean.is_empty() || parse_semver(clean).is_none() {
+        return None;
+    }
+    let version = clean.trim_start_matches(['v', 'V']).to_string();
+    Some(ReleaseInfo {
+        version,
+        html_url: format!("{REPO_RELEASES_BASE}/tag/{clean}"),
+        setup_url: Some(format!(
+            "{REPO_RELEASES_BASE}/download/{clean}/{INSTALLER_ASSET_NAME}"
+        )),
+        setup_size: 0,
+        checksums_url: Some(format!(
+            "{REPO_RELEASES_BASE}/download/{clean}/{CHECKSUMS_ASSET_NAME}"
+        )),
+    })
 }
 
-pub fn check_latest() -> Result<Option<ReleaseInfo>> {
-    if crate::quota::is_demo_mode() {
+fn parse_release_redirect_location(location: &str) -> Option<ReleaseInfo> {
+    let stripped = location
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    let (_, tag) = stripped.rsplit_once("/releases/tag/")?;
+    release_from_tag(tag)
+}
+
+fn build_client(timeout_secs: u64, follow_redirects: bool) -> Result<reqwest::blocking::Client> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent(format!("CodeShift/{CURRENT_VERSION}"));
+    if !follow_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    builder.build().context("无法初始化网络客户端")
+}
+
+fn check_latest_via_web_redirect() -> Result<Option<ReleaseInfo>> {
+    let client = build_client(12, false)?;
+    let resp = client.get(LATEST_RELEASE_WEB).send().map_err(|e| {
+        if e.is_timeout() {
+            anyhow::anyhow!("连接 GitHub 超时")
+        } else {
+            anyhow::anyhow!("无法连接 GitHub 检查更新")
+        }
+    })?;
+
+    if resp.status().is_redirection() {
+        let loc = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if let Some(info) = parse_release_redirect_location(loc) {
+            return Ok(Some(info));
+        }
+        // GitHub redirects `/releases/latest` -> `/releases` when no published release exists yet.
+        if loc.trim_end_matches('/').ends_with("/releases") {
+            return Ok(None);
+        }
+    }
+
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    let client = build_client(12)?;
+
+    bail!("未获取到版本重定向（HTTP {}）", resp.status().as_u16());
+}
+
+fn check_latest_via_api() -> Result<Option<ReleaseInfo>> {
+    let client = build_client(12, true)?;
     let resp = client
         .get(LATEST_RELEASE_API)
         .header("Accept", "application/vnd.github+json")
@@ -186,16 +246,32 @@ pub fn check_latest() -> Result<Option<ReleaseInfo>> {
                 anyhow::anyhow!("无法连接 GitHub 检查更新")
             }
         })?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if resp.status() == reqwest::StatusCode::FORBIDDEN
+        || resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+    {
+        bail!("GitHub API 请求受限，请稍后重试");
+    }
     if !resp.status().is_success() {
         bail!("检查更新失败（HTTP {}）", resp.status().as_u16());
     }
     let body: Value = resp.json().context("无法解析版本信息")?;
-    let info = parse_release_json(&body)?;
-    if is_newer_version(&info.version, CURRENT_VERSION) {
-        Ok(Some(info))
-    } else {
-        Ok(None)
+    Ok(Some(parse_release_json(&body)?))
+}
+
+pub fn check_latest() -> Result<Option<ReleaseInfo>> {
+    if crate::quota::is_demo_mode() {
+        return Ok(None);
     }
+    // Primary: GitHub web redirect `/releases/latest` -> `/releases/tag/vX.Y.Z`
+    // avoids the 60 req/hr unauthenticated `api.github.com` IP rate limit (HTTP 403 on shared VPNs).
+    let latest = match check_latest_via_web_redirect() {
+        Ok(opt) => opt,
+        Err(web_err) => check_latest_via_api().map_err(|_| web_err)?,
+    };
+    Ok(latest.filter(|info| is_newer_version(&info.version, CURRENT_VERSION)))
 }
 
 pub fn download_and_verify_installer(
@@ -208,7 +284,7 @@ pub fn download_and_verify_installer(
         .context("当前 Release 暂未包含安装程序，请前往 GitHub 手动下载")?;
     ensure!(is_trusted_download_url(url), "不受信任的下载地址");
 
-    let client = build_client(300)?;
+    let client = build_client(300, true)?;
 
     // 1. Fetch optional SHA256SUMS.txt first so we can verify integrity immediately after download.
     let expected_sha256 = if let Some(sum_url) = release.checksums_url.as_deref() {
@@ -236,10 +312,17 @@ pub fn download_and_verify_installer(
                 anyhow::anyhow!("下载失败，请检查网络连接")
             }
         })?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("新版本安装包正在构建中，请稍后再试");
+    }
     ensure!(
         resp.status().is_success(),
         "下载失败（HTTP {}）",
         resp.status().as_u16()
+    );
+    ensure!(
+        is_trusted_download_url(resp.url().as_str()),
+        "下载跳转目标不受信任"
     );
 
     let total = resp.content_length().unwrap_or(release.setup_size);
@@ -355,5 +438,23 @@ mod tests {
         );
         assert!(!is_trusted_download_url("http://github.com/foo"));
         assert!(!is_trusted_download_url("https://evil.example.com/setup.exe"));
+
+        let redir = parse_release_redirect_location(
+            "https://github.com/Shy2593666979/codeshift/releases/tag/v0.2.1",
+        )
+        .unwrap();
+        assert_eq!(redir.version, "0.2.1");
+        assert_eq!(
+            redir.setup_url.as_deref(),
+            Some("https://github.com/Shy2593666979/codeshift/releases/download/v0.2.1/CodeShift-Setup.exe")
+        );
+        assert_eq!(
+            redir.checksums_url.as_deref(),
+            Some("https://github.com/Shy2593666979/codeshift/releases/download/v0.2.1/SHA256SUMS.txt")
+        );
+        assert!(parse_release_redirect_location(
+            "https://github.com/Shy2593666979/codeshift/releases"
+        )
+        .is_none());
     }
 }
