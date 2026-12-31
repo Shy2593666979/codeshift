@@ -23,12 +23,12 @@ pub(crate) enum SidebarTool {
 
 impl SidebarTool {
     const ALL: [Self; 6] = [
-        Self::Usage,
         Self::Totp,
         Self::Schedule,
         Self::Trigger,
         Self::Cli,
         Self::Migration,
+        Self::Usage,
     ];
 
     fn id(self) -> &'static str {
@@ -724,23 +724,6 @@ impl CodeShiftApp {
     pub(crate) fn render_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let settings_selected = self.page == NavPage::Settings;
-        let synced_agents = AgentProvider::ALL
-            .iter()
-            .filter(|&&agent| self.matched_active_account(agent).is_some_and(|account| {
-                agent != AgentProvider::Codex || self.codex_verified.as_ref() == Some(&account.content_hash)
-            }))
-            .count();
-        let total_accounts: usize = AgentProvider::ALL
-            .iter()
-            .map(|&agent| self.accounts_for(agent).len())
-            .sum();
-        let status_text = if synced_agents > 0 {
-            format!("已同步 {synced_agents} 项")
-        } else if total_accounts > 0 {
-            format!("共 {total_accounts} 个账号")
-        } else {
-            "本机就绪".to_string()
-        };
 
         let row_gap = if compact { 1. } else { 4. };
         let row_step = 40. + row_gap;
@@ -853,32 +836,46 @@ impl CodeShiftApp {
             .child(
                 v_flex().flex_1().min_h_0().overflow_y_scrollbar()
                     // Brand Header (draggable)
-                    .child(
+                    .child({
+                        let brand_ink = if p.is_dark {
+                            p.label_primary
+                        } else {
+                            rgb(0x111032).into()
+                        };
                         h_flex()
                             .w_full()
                             .px_2()
-                            .pb(px(if compact { 8. } else { 24. }))
+                            .pb(px(if compact { 8. } else { 22. }))
                             .items_center()
-                            .gap_2()
+                            .gap(px(9.))
                             .window_control_area(WindowControlArea::Drag)
                             .child(
                                 Icon::default()
                                     .path(crate::LOGO_APP)
-                                    .size(px(28.))
-                                    .text_color(if p.is_dark {
-                                        p.label_primary
-                                    } else {
-                                        rgb(0x111032).into()
-                                    }),
+                                    .size(px(26.))
+                                    .text_color(brand_ink),
                             )
                             .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_bold()
-                                    .text_color(p.label_primary)
-                                    .child("CodeShift"),
-                            ),
-                    )
+                                h_flex()
+                                    .items_baseline()
+                                    .mt(px(-1.))
+                                    .font(palette::brand_font())
+                                    .text_size(px(18.5))
+                                    .line_height(px(22.))
+                                    .child(
+                                        div()
+                                            .font_bold()
+                                            .text_color(brand_ink)
+                                            .child("Code"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_semibold()
+                                            .text_color(p.accent_fill)
+                                            .child("Shift"),
+                                    ),
+                            )
+                    })
                     // Group 1: Agents
                     .child(
                         v_flex()
@@ -919,43 +916,23 @@ impl CodeShiftApp {
                             .child(tool_list),
                     ),
             )
-            // Bottom Status + Compact Theme Icon Button
+            // Bottom Footer: Left = Settings, Right = Green Online Dot (or Up-Arrow when update available)
             .child(
                 h_flex()
                     .w_full()
                     .pt_2p5()
-                    .px_1p5()
+                    .px_1()
                     .border_t_1()
                     .border_color(p.hairline)
                     .items_center()
                     .justify_between()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .size(px(6.))
-                                    .rounded(px(999.))
-                                    .bg(if synced_agents > 0 {
-                                        p.system_green
-                                    } else {
-                                        p.label_tertiary
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(type_scale::BADGE))
-                                    .font_medium()
-                                    .text_color(p.label_secondary)
-                                    .ui_text(status_text),
-                            ),
-                    )
+                    .gap_2()
                     .child(
                         h_flex()
                             .id("nav-settings")
+                            .flex_shrink_0()
                             .h(px(28.))
-                            .px_2()
+                            .px_2p5()
                             .gap_1p5()
                             .items_center()
                             .justify_center()
@@ -983,7 +960,61 @@ impl CodeShiftApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_page(NavPage::Settings, cx);
                             })),
-                    ),
+                    )
+                    .child(if self.update.available.is_some() {
+                        let downloading = self.update.downloading;
+                        h_flex()
+                            .id("sidebar-update-arrow")
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.86))
+                            .active(|s| s.opacity(0.72))
+                            .child(
+                                div()
+                                    .size(px(22.))
+                                    .rounded_full()
+                                    .bg(p.system_green)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(rgb(0xFFFFFF))
+                                    .child(if downloading {
+                                        Icon::default()
+                                            .path("icons/refresh.svg")
+                                            .size(px(12.))
+                                            .with_animation(
+                                                "sidebar-dl-spin",
+                                                Animation::new(Duration::from_millis(1050))
+                                                    .repeat(),
+                                                |this, delta| {
+                                                    this.transform(Transformation::rotate(
+                                                        percentage(delta.clamp(0., 1.)),
+                                                    ))
+                                                },
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        Icon::new(LucideIcon::ArrowUp)
+                                            .size(px(13.))
+                                            .into_any_element()
+                                    }),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_page(NavPage::Settings, cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        h_flex()
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(8.)).rounded_full().bg(p.system_green))
+                            .into_any_element()
+                    }),
             )
     }
 
@@ -1112,10 +1143,10 @@ mod tests {
             vec![
                 SidebarTool::Cli,
                 SidebarTool::Totp,
-                SidebarTool::Usage,
                 SidebarTool::Schedule,
                 SidebarTool::Trigger,
                 SidebarTool::Migration,
+                SidebarTool::Usage,
             ]
         );
     }
@@ -1125,15 +1156,15 @@ mod tests {
         let mut tools = SidebarTool::ALL.to_vec();
         let last = tools.len() - 1;
         // Dragging a tool way above index 0 clamps to top of Tools (never leaves Tools group).
-        assert!(reorder_within_group(&mut tools, &SidebarTool::Migration, last, -50));
-        assert_eq!(tools[0], SidebarTool::Migration);
+        assert!(reorder_within_group(&mut tools, &SidebarTool::Usage, last, -50));
+        assert_eq!(tools[0], SidebarTool::Usage);
         assert_eq!(tools.len(), SidebarTool::ALL.len());
 
         // Dragging way below clamps to bottom of Tools.
-        assert!(reorder_within_group(&mut tools, &SidebarTool::Migration, 0, 99));
-        assert_eq!(*tools.last().unwrap(), SidebarTool::Migration);
+        assert!(reorder_within_group(&mut tools, &SidebarTool::Usage, 0, 99));
+        assert_eq!(*tools.last().unwrap(), SidebarTool::Usage);
 
         // Moving to same position returns false.
-        assert!(!reorder_within_group(&mut tools, &SidebarTool::Migration, last, 0));
+        assert!(!reorder_within_group(&mut tools, &SidebarTool::Usage, last, 0));
     }
 }

@@ -24,6 +24,18 @@ pub fn ui_font() -> gpui_kit::Font {
     UI_FONT.clone()
 }
 
+pub fn brand_font() -> gpui_kit::Font {
+    static BRAND_FONT: std::sync::LazyLock<gpui_kit::Font> = std::sync::LazyLock::new(|| {
+        let mut font = gpui_kit::font("Segoe UI Variable Display");
+        font.fallbacks = Some(gpui_kit::FontFallbacks::from_fonts(vec![
+            "Bahnschrift".into(),
+            UI_FAMILY.into(),
+        ]));
+        font
+    });
+    BRAND_FONT.clone()
+}
+
 /// Apple Human Interface Guidelines (macOS Sequoia / Apple Settings & Passwords)
 /// color and elevation token system, audited against `apple-design-skill` WCAG AA (>= 4.5:1)
 /// contrast floors for every readable text/control pair in both Light and Dark appearances.

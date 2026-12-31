@@ -32,6 +32,7 @@ icon_assets!(
         ChevronRight,
         ChevronUp,
         ArrowRight,
+        ArrowUp,
         HardDrive,
         Files,
         Ellipsis,

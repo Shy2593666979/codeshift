@@ -30,7 +30,7 @@ pub(crate) use crate::ui::pages::agent::{
     tier_badge_colors,
 };
 use crate::ui::pages::{
-    agy as agy_page, cli as cli_page, migration, schedule::SchedulePage, trigger,
+    agy as agy_page, cli as cli_page, migration, schedule::SchedulePage, settings, trigger,
     usage as usage_page,
 };
 const SETTING_THEME_MODE: &str = "theme_mode";
@@ -81,6 +81,7 @@ pub struct CodeShiftApp {
     pub(crate) trigger: trigger::Page,
     pub(crate) migration: migration::Page,
     pub(crate) usage: usage_page::Page,
+    pub(crate) update: settings::UpdateState,
     pub(crate) cli: cli_page::Page,
     pub(crate) agy: agy_page::Page,
     pub(crate) sidebar: crate::ui::sidebar::SidebarState,
@@ -248,6 +249,7 @@ impl CodeShiftApp {
         let mut app = Self {
             migration: migration::Page::default(),
             usage: usage_page::Page::default(),
+            update: settings::UpdateState::default(),
             trigger: trigger::Page::new(&db),
             agy: agy_page::Page::new(window,cx),cli: cli_page::Page::new(&db, window, cx),
             schedule: SchedulePage::new(window, cx),
@@ -290,6 +292,17 @@ impl CodeShiftApp {
         }
         if let Some(acc) = app.matched_active_account(AgentProvider::Codex).cloned() {
             app.sync_codex(acc, false, cx);
+        }
+        if !quota::is_demo_mode() {
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.check_for_updates(false, cx);
+                });
+            })
+            .detach();
         }
         app
     }
@@ -375,6 +388,14 @@ impl CodeShiftApp {
             }
             "migration_moving" => {
                 self.migration.set_demo_review(true);
+                cx.notify();
+            }
+            "update_available" => {
+                self.update.set_demo(false);
+                cx.notify();
+            }
+            "update_downloading" => {
+                self.update.set_demo(true);
                 cx.notify();
             }
             _ => {}
