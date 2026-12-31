@@ -246,6 +246,14 @@ pub(crate) fn program(agent: Agent) -> Result<Command> {
             return Ok(cmd);
         }
     }
+    if agent == Agent::Codex
+        && let Ok(codex_dir) = crate::codex::codex_dir()
+    {
+        let managed = codex_dir.join("packages/app-server-daemon/current/bin/codex.exe");
+        if managed.is_file() {
+            return Ok(Command::new(managed));
+        }
+    }
     bail!("未找到 {}，请安装并加入 PATH", agent.display_name())
 }
 

@@ -413,10 +413,23 @@ fn junction(link: &Path, target: &Path) -> Result<()> {
         target,
         "New-Item -ItemType Junction -Path $env:CS_FROM -Target $env:CS_TO | Out-Null",
     )?;
-    ensure!(
-        link.canonicalize()? == target.canonicalize()?,
-        "链接验证失败"
-    );
+    let verify = || -> Result<()> {
+        let resolved_link = link.canonicalize().map_err(|e| {
+            if e.raw_os_error() == Some(448) {
+                anyhow::anyhow!(
+                    "系统安全策略拦截了目录联接访问（os error 448：不受信任的装入点）。请检查目标盘是否为普通本地 NTFS 盘、关闭目录保护/安全软件拦截，或右键「以管理员身份运行」CodeShift 后重试"
+                )
+            } else {
+                e.into()
+            }
+        })?;
+        ensure!(resolved_link == target.canonicalize()?, "链接验证失败");
+        Ok(())
+    };
+    if let Err(err) = verify() {
+        let _ = fs::remove_dir(link);
+        return Err(err);
+    }
     Ok(())
 }
 pub fn physical(p: &Path) -> Result<String> {
@@ -560,8 +573,15 @@ if($d.DriveType -ne 'Fixed' -or $d.DriveFormat -ne 'NTFS' -or $d.AvailableFreeSp
         ps(src,dest,r#"
 $acl=[Security.AccessControl.DirectorySecurity]::new()
 $acl.SetAccessRuleProtection($true,$false)
+$inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+$prop=[Security.AccessControl.PropagationFlags]::None
+$allow=[Security.AccessControl.AccessControlType]::Allow
 $uid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($uid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+$sys=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$adm=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+foreach($id in @($uid,$sys,$adm)){
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl',$inherit,$prop,$allow))
+}
 [IO.Directory]::SetAccessControl($env:CS_TO,$acl)
 "#).context("无法保护目标目录的访问权限")?;
         report(15, 70, "正在复制数据文件…");

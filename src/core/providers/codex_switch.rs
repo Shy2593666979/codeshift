@@ -71,13 +71,50 @@ fn helper<T>(args: &[&str], rpc: bool, run: impl FnOnce(Pipes) -> Result<T>) -> 
     ensure!(rpc || success, "Codex 命令未完成");
     result
 }
-fn output(args: &[&str]) -> Result<String> {
-    helper(args, false, |Pipes(input, out)| {
-        drop(input);
+fn output_with_stderr(args: &[&str]) -> Result<(bool, String, String)> {
+    let mut child = command()?
+        .args(args)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let guard = thread::spawn(move || {
+        for _ in 0..120 {
+            if let Ok(Some(status)) = child.try_wait() {
+                return status.success();
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => break,
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        false
+    });
+    let err_reader = thread::spawn(move || {
         let mut s = String::new();
-        out.take(1024 * 1024).read_to_string(&mut s)?;
-        Ok(s)
-    })
+        let _ = (&mut err).take(64 * 1024).read_to_string(&mut s);
+        s
+    });
+    let mut stdout = String::new();
+    let read_res = (&mut out).take(1024 * 1024).read_to_string(&mut stdout);
+    if read_res.is_err() {
+        let _ = tx.send(());
+    }
+    let stderr = err_reader.join().unwrap_or_default();
+    let success = guard.join().unwrap_or(false);
+    read_res?;
+    Ok((success, stdout, stderr))
+}
+fn output(args: &[&str]) -> Result<String> {
+    let (success, stdout, _) = output_with_stderr(args)?;
+    ensure!(success, "Codex 命令未完成");
+    Ok(stdout)
 }
 enum Link {
     Shared(Box<WebSocket<Pipes>>),
@@ -219,14 +256,30 @@ fn storage() -> Result<()> {
         Err(_) => bail!("无法读取 Codex 配置，已停止切换"),
     }
 }
+fn is_stale_or_absent_daemon_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    // On Windows, Unix domain socket files (`app-server-control.sock`) remain on disk after
+    // the daemon exits; connecting to a stale socket immediately fails with WSAECONNREFUSED (10061).
+    lower.contains("os error 10061")
+        || lower.contains("os error 2)")
+        || lower.contains("os error 3)")
+        || lower.contains("connection refused")
+        || lower.contains("daemon is not running")
+        || lower.contains("not running")
+}
+
 fn shared_running() -> Result<bool> {
-    if let Ok(s) = output(&["app-server", "daemon", "version"]) {
-        let v: Value = serde_json::from_str(&s)?;
+    let (ok, stdout, stderr) = output_with_stderr(&["app-server", "daemon", "version"])?;
+    if ok {
+        let v: Value = serde_json::from_str(&stdout)?;
         ensure!(
             v["status"] == "running" && v["appServerVersion"].is_string(),
             "未知后台状态"
         );
         return Ok(true);
+    }
+    if is_stale_or_absent_daemon_error(&stderr) {
+        return Ok(false);
     }
     ensure!(
         !codex::codex_dir()?
@@ -365,5 +418,21 @@ mod tests {
         assert_eq!(compare(&v, Some("x@b.c"), false), Match::Different);
         assert_eq!(compare(&v, Some("a@b.c"), true), Match::Unknown);
         assert_eq!(compare(&Value::Null, None, false), Match::Unknown);
+    }
+
+    #[test]
+    fn stale_windows_socket_error_is_treated_as_not_running() {
+        let win_cn = "Error: failed to connect to C:\\Users\\枯木逢春i\\.codex\\app-server-control\\app-server-control.sock\n\nCaused by:\n    由于目标计算机积极拒绝，无法连接。 (os error 10061)";
+        assert!(is_stale_or_absent_daemon_error(win_cn));
+        assert!(is_stale_or_absent_daemon_error(
+            "No such file or directory (os error 2)"
+        ));
+        assert!(is_stale_or_absent_daemon_error(
+            "Error: app-server daemon is not running"
+        ));
+        assert!(!is_stale_or_absent_daemon_error(
+            "Error: timed out waiting for daemon (os error 10060)"
+        ));
+        assert!(!is_stale_or_absent_daemon_error(""));
     }
 }
