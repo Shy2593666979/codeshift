@@ -66,6 +66,8 @@ pub struct Row {
     pub loc: Location,
     pub stats: Stats,
     pub link: Option<PathBuf>,
+    pub backups: Vec<PathBuf>,
+    pub backup_bytes: u64,
     pub error: String,
 }
 pub fn locations(db: &Database) -> Vec<Location> {
@@ -106,6 +108,7 @@ pub fn locations(db: &Database) -> Vec<Location> {
                         let path = entry.path();
                         let name = entry.file_name().to_string_lossy().to_string();
                         if name.starts_with(".codex-")
+                            && !name.contains(".codeshift-")
                             && !name.contains(".codeswitcher-")
                             && (path.join("sessions").is_dir() || path.join("auth.json").is_file())
                             && Some(&path) != crate::codex::codex_dir().ok().as_ref()
@@ -274,11 +277,78 @@ pub fn inspect(root: &Path, compare: Option<&Path>) -> Result<Stats> {
     }
     Ok(stats)
 }
+fn is_backup_for(src: &Path, candidate: &Path) -> bool {
+    let (Some(src_parent), Some(cand_parent)) = (src.parent(), candidate.parent()) else {
+        return false;
+    };
+    if src_parent != cand_parent {
+        return false;
+    }
+    let Some(base) = src.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(name) = candidate.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let prefix_new = format!("{base}.codeshift-");
+    let prefix_old = format!("{base}.codeswitcher-");
+    (name.starts_with(&prefix_new) || name.starts_with(&prefix_old)) && name.ends_with("-backup")
+}
+
+pub fn find_backups(src: &Path) -> (Vec<PathBuf>, u64) {
+    let Some(parent) = src.parent() else {
+        return (Vec::new(), 0);
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return (Vec::new(), 0);
+    };
+    let mut found = Vec::new();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_backup_for(src, &path) {
+            continue;
+        }
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() && !reparse(&meta) {
+            if let Ok(stats) = inspect(&path, None) {
+                total = total.saturating_add(stats.total());
+            }
+            found.push(path);
+        }
+    }
+    (found, total)
+}
+
+pub fn clean_backups(src: &Path, backups: &[PathBuf]) -> Result<usize> {
+    let src_meta = src.symlink_metadata().context("无法访问源目录")?;
+    ensure!(
+        reparse(&src_meta) && src.canonicalize().is_ok_and(|p| p.is_dir()),
+        "目录尚未完成有效迁移，已停止清理备份"
+    );
+    let mut removed = 0usize;
+    for b in backups {
+        ensure!(is_backup_for(src, b), "非法的备份目录路径");
+        if !b.try_exists()? {
+            continue;
+        }
+        let meta = b.symlink_metadata().context("无法读取备份目录属性")?;
+        ensure!(meta.is_dir() && !reparse(&meta), "拒绝删除链接目录");
+        fs::remove_dir_all(b).with_context(|| format!("无法删除备份 {}", display(b)))?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 pub fn scan(loc: Location) -> Row {
     let mut row = Row {
         loc,
         stats: Stats::default(),
         link: None,
+        backups: Vec::new(),
+        backup_bytes: 0,
         error: String::new(),
     };
     let path = &row.loc.path;
@@ -288,7 +358,12 @@ pub fn scan(loc: Location) -> Row {
     }
     if path.symlink_metadata().is_ok_and(|m| reparse(&m)) {
         match fs::read_link(path) {
-            Ok(target) => row.link = Some(target),
+            Ok(target) => {
+                row.link = Some(target);
+                let (backups, backup_bytes) = find_backups(path);
+                row.backups = backups;
+                row.backup_bytes = backup_bytes;
+            }
             Err(_) => {
                 row.error = "无法读取链接".into();
                 return row;
@@ -407,30 +482,66 @@ pub fn stop_agent_processes(agent: AgentProvider) -> Result<usize> {
     );
     Ok(before)
 }
+fn ps_elevated_junction(link: &Path, target: &Path) -> Result<()> {
+    use base64::Engine as _;
+    let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
+        esc(link),
+        esc(target)
+    );
+    let utf16: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+    let status = system("WindowsPowerShell/v1.0/powershell.exe")?
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            "$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'); exit $p.ExitCode"
+        ))
+        .output()?
+        .status;
+    ensure!(status.success(), "管理员授权未完成或创建目录联接失败");
+    Ok(())
+}
+
 fn junction(link: &Path, target: &Path) -> Result<()> {
     ps(
         link,
         target,
         "New-Item -ItemType Junction -Path $env:CS_FROM -Target $env:CS_TO | Out-Null",
     )?;
-    let verify = || -> Result<()> {
-        let resolved_link = link.canonicalize().map_err(|e| {
-            if e.raw_os_error() == Some(448) {
-                anyhow::anyhow!(
-                    "系统安全策略拦截了目录联接访问（os error 448：不受信任的装入点）。请检查目标盘是否为普通本地 NTFS 盘、关闭目录保护/安全软件拦截，或右键「以管理员身份运行」CodeShift 后重试"
-                )
-            } else {
-                e.into()
+    let check = || -> std::io::Result<bool> { Ok(link.canonicalize()? == target.canonicalize()?) };
+    match check() {
+        Ok(true) => return Ok(()),
+        Ok(false) => {
+            let _ = fs::remove_dir(link);
+            anyhow::bail!("链接验证失败");
+        }
+        Err(e) if e.raw_os_error() == Some(448) => {
+            // Windows RedirectionGuard rejected the non-elevated mount point; recreate elevated.
+            let _ = fs::remove_dir(link);
+            ps_elevated_junction(link, target).with_context(|| {
+                "系统安全策略拦截了普通权限目录联接（os error 448），请允许管理员授权或右键「以管理员身份运行」CodeShift 后重试"
+            })?;
+            match check() {
+                Ok(true) => return Ok(()),
+                Ok(false) => {
+                    let _ = fs::remove_dir(link);
+                    anyhow::bail!("链接验证失败");
+                }
+                Err(e2) => {
+                    let _ = fs::remove_dir(link);
+                    return Err(e2.into());
+                }
             }
-        })?;
-        ensure!(resolved_link == target.canonicalize()?, "链接验证失败");
-        Ok(())
-    };
-    if let Err(err) = verify() {
-        let _ = fs::remove_dir(link);
-        return Err(err);
+        }
+        Err(e) => {
+            let _ = fs::remove_dir(link);
+            return Err(e.into());
+        }
     }
-    Ok(())
 }
 pub fn physical(p: &Path) -> Result<String> {
     Ok(p.canonicalize()?.to_string_lossy().to_lowercase())
@@ -441,7 +552,7 @@ pub fn within(path: &str, parent: &str) -> bool {
 pub fn sibling(path: &Path, suffix: &str) -> Result<PathBuf> {
     let mut s = path.file_name().context("不能操作磁盘根目录")?.to_owned();
     s.push(format!(
-        ".codeswitcher-{}-{suffix}",
+        ".codeshift-{}-{suffix}",
         chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")
     ));
     Ok(path.with_file_name(s))
@@ -810,6 +921,38 @@ mod tests {
         fs::write(a.path().join("file"), "abc")?;
         fs::write(b.path().join("file"), "abd")?;
         assert!(inspect(a.path(), Some(b.path())).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn finds_and_cleans_migrated_backups_safely() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let target = tmp.path().join("dest");
+        fs::create_dir(&target)?;
+        let src = tmp.path().join(".codex-2");
+        fs::create_dir(&src)?;
+        let bak_new = tmp.path().join(".codex-2.codeshift-20261231-140000-000-backup");
+        let bak_old = tmp.path().join(".codex-2.codeswitcher-20261231-130000-000-backup");
+        let unrelated = tmp.path().join(".codex.codeshift-20261231-140000-000-backup");
+        fs::create_dir(&bak_new)?;
+        fs::create_dir(&bak_old)?;
+        fs::create_dir(&unrelated)?;
+        fs::write(bak_new.join("a.bin"), b"12345")?;
+        fs::write(bak_old.join("b.bin"), b"678")?;
+
+        let (found, bytes) = super::find_backups(&src);
+        assert_eq!(found.len(), 2);
+        assert_eq!(bytes, 8);
+        // Must refuse cleaning when src is still a regular directory (not linked).
+        assert!(super::clean_backups(&src, &found).is_err());
+
+        // Replace src with a valid junction to target, then cleanup succeeds.
+        fs::remove_dir(&src)?;
+        junction(&src, &target)?;
+        assert_eq!(super::clean_backups(&src, &found)?, 2);
+        assert!(!bak_new.exists());
+        assert!(!bak_old.exists());
+        assert!(unrelated.exists());
         Ok(())
     }
 }

@@ -14,6 +14,7 @@ pub(crate) struct UpdateState {
     pub(crate) total_bytes: u64,
     pub(crate) phase: &'static str,
     pub(crate) error: Option<String>,
+    pub(crate) last_checked_at: Option<Instant>,
 }
 
 impl UpdateState {
@@ -82,17 +83,32 @@ impl CodeShiftApp {
         }
     }
 
+    pub(crate) fn maybe_auto_check_updates(&mut self, min_gap: Duration, cx: &mut Context<Self>) {
+        if self.update.checking || self.update.downloading || quota::is_demo_mode() {
+            return;
+        }
+        if self
+            .update
+            .last_checked_at
+            .is_some_and(|t| t.elapsed() < min_gap)
+        {
+            return;
+        }
+        self.check_for_updates(false, cx);
+    }
+
     pub(crate) fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.update.checking || self.update.downloading || quota::is_demo_mode() {
             return;
         }
+        let started = Instant::now();
         self.update.checking = true;
+        self.update.last_checked_at = Some(started);
         self.update.check_spin_gen = self.update.check_spin_gen.wrapping_add(1);
         if manual {
             self.update.error = None;
             self.update.checked_up_to_date = false;
         }
-        let started = Instant::now();
         cx.notify();
 
         cx.spawn(async move |weak, cx| {

@@ -1,7 +1,8 @@
 use crate::core::services::migration::{
-    Location, MoveProgress, Row, Stats, check_target, display, locations, migrate_with_progress,
-    running_process_count, scan, sibling, size, stop_agent_processes,
+    Location, MoveProgress, Row, Stats, check_target, clean_backups, display, locations,
+    migrate_with_progress, running_process_count, scan, sibling, size, stop_agent_processes,
 };
+use crate::core::services::system;
 use crate::ui::app::*;
 use std::path::PathBuf;
 struct Review {
@@ -23,6 +24,7 @@ pub(crate) struct Page {
     review: Option<Review>,
     rows: Vec<Row>,
     busy: bool,
+    cleaning: Option<PathBuf>,
     spin_gen: u64,
     pub(crate) moving: bool,
     message: String,
@@ -30,6 +32,77 @@ pub(crate) struct Page {
 }
 
 impl Page {
+    pub(crate) fn set_demo_cards(&mut self) {
+        self.review = None;
+        self.busy = false;
+        self.moving = false;
+        self.cleaning = None;
+        self.message.clear();
+        self.failed = false;
+        self.rows = vec![
+            Row {
+                loc: Location {
+                    agent: AgentProvider::Codex,
+                    name: "Codex".into(),
+                    path: PathBuf::from(r"C:\Users\demo\.codex"),
+                },
+                link: None,
+                backups: Vec::new(),
+                backup_bytes: 0,
+                stats: Stats {
+                    sizes: [
+                        5_690_000_000,
+                        1_018_000_000,
+                        155_000_000,
+                        3_220_000_000,
+                    ],
+                    files: 20473,
+                    links: 0,
+                },
+                error: String::new(),
+            },
+            Row {
+                loc: Location {
+                    agent: AgentProvider::Codex,
+                    name: "Codex · .codex-2".into(),
+                    path: PathBuf::from(r"C:\Users\demo\.codex-2"),
+                },
+                link: Some(PathBuf::from(r"D:\codex-lowcost")),
+                backups: vec![PathBuf::from(
+                    r"C:\Users\demo\.codex-2.codeshift-20261231-135606-571-backup",
+                )],
+                backup_bytes: 8_160_000_000,
+                stats: Stats {
+                    sizes: [
+                        5_476_000_000,
+                        465_350_000,
+                        122_680_000,
+                        2_040_000_000,
+                    ],
+                    files: 6368,
+                    links: 0,
+                },
+                error: String::new(),
+            },
+            Row {
+                loc: Location {
+                    agent: AgentProvider::ClaudeCode,
+                    name: "Claude Code".into(),
+                    path: PathBuf::from(r"C:\Users\demo\.claude"),
+                },
+                link: None,
+                backups: Vec::new(),
+                backup_bytes: 0,
+                stats: Stats {
+                    sizes: [438_000, 0, 3_565_000, 20_866_000],
+                    files: 957,
+                    links: 0,
+                },
+                error: String::new(),
+            },
+        ];
+    }
+
     pub(crate) fn set_demo_review(&mut self, moving: bool) {
         let row = Row {
             loc: Location {
@@ -38,6 +111,8 @@ impl Page {
                 path: PathBuf::from(r"C:\Users\demo\.codex"),
             },
             link: None,
+            backups: Vec::new(),
+            backup_bytes: 0,
             stats: Stats {
                 sizes: [
                     1_024 * 1024 * 968,
@@ -55,7 +130,7 @@ impl Page {
         self.review = Some(Review {
             row,
             dest: Some(PathBuf::from(r"D:\AI-Data\Codex")),
-            backup: PathBuf::from(r"C:\Users\demo\.codex.codeswitcher-bak"),
+            backup: PathBuf::from(r"C:\Users\demo\.codex.codeshift-bak"),
             keep: true,
             expanded: false,
             error: String::new(),
@@ -924,7 +999,7 @@ impl CodeShiftApp {
                 .await;
 
             match result {
-                Ok(msg) => {
+                Ok(_msg) => {
                     let _ = weak.update(cx, |this, cx| {
                         if let Some(r) = &mut this.migration.review {
                             r.progress_pct = 100;
@@ -940,7 +1015,7 @@ impl CodeShiftApp {
                         this.migration.busy = false;
                         this.migration.review = None;
                         this.migration.failed = false;
-                        this.migration.message = msg;
+                        this.migration.message.clear();
                         this.scan_storage(cx);
                     });
                 }
@@ -1013,6 +1088,60 @@ impl CodeShiftApp {
         })
         .detach();
     }
+    fn clean_row_backups(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.migration.busy || self.migration.cleaning.is_some() {
+            return;
+        }
+        let Some(row) = self.migration.rows.get(index).cloned() else {
+            return;
+        };
+        if row.backups.is_empty() {
+            return;
+        }
+        if quota::is_demo_mode() {
+            if let Some(target) = self.migration.rows.get_mut(index) {
+                target.backups.clear();
+                target.backup_bytes = 0;
+            }
+            window.push_notification(Notification::success("已清理原盘备份"), cx);
+            cx.notify();
+            return;
+        }
+        let src = row.loc.path.clone();
+        let backups = row.backups.clone();
+        let freed = row.backup_bytes;
+        self.migration.cleaning = Some(src.clone());
+        cx.notify();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { clean_backups(&src, &backups) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.migration.cleaning = None;
+                match res {
+                    Ok(_) => {
+                        let msg = if freed > 0 {
+                            format!("已清理原盘备份，释放 {}", size(freed))
+                        } else {
+                            "已清理原盘备份".to_string()
+                        };
+                        window.push_notification(Notification::success(msg), cx);
+                        this.scan_storage(cx);
+                    }
+                    Err(err) => {
+                        window.push_notification(
+                            Notification::error(format!("清理备份失败：{err:#}")),
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn render_storage(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let page = &self.migration;
@@ -1090,16 +1219,12 @@ impl CodeShiftApp {
                     .text_color(p.label_secondary)
                     .ui_text("迁移整个数据目录。原路径继续可用，新会话自动写入新位置。"),
             );
-        if !page.message.is_empty() {
+        if page.failed && !page.message.is_empty() {
             content = content.child(
                 div()
                     .rounded(px(9.))
                     .p_3()
-                    .bg(if page.failed {
-                        p.system_red_soft_bg
-                    } else {
-                        p.system_blue_soft_bg
-                    })
+                    .bg(p.system_red_soft_bg)
                     .ui_text(page.message.clone()),
             )
         }
@@ -1109,6 +1234,15 @@ impl CodeShiftApp {
         for (i, row) in page.rows.iter().enumerate() {
             let total = row.stats.total();
             let linked = row.link.is_some();
+            let has_backups = linked && !row.backups.is_empty();
+            let is_cleaning = page.cleaning.as_ref() == Some(&row.loc.path);
+            let backup_label = if is_cleaning {
+                "清理中…".to_string()
+            } else if row.backup_bytes > 0 {
+                format!("清理备份 {}", size(row.backup_bytes))
+            } else {
+                "清理备份".to_string()
+            };
             let mut card = v_flex()
                 .gap_3()
                 .rounded(px(13.))
@@ -1128,6 +1262,7 @@ impl CodeShiftApp {
                                 .gap_1()
                                 .child(
                                     h_flex()
+                                        .items_center()
                                         .gap_2()
                                         .child(
                                             div()
@@ -1139,45 +1274,127 @@ impl CodeShiftApp {
                                         .when(linked, |e| {
                                             e.child(
                                                 div()
-                                                    .text_size(px(type_scale::CAPTION))
+                                                    .px_2()
+                                                    .py(px(1.5))
+                                                    .rounded(px(5.))
+                                                    .bg(p.system_green_soft_bg)
+                                                    .text_size(px(type_scale::BADGE))
+                                                    .font_medium()
                                                     .text_color(p.system_green_soft_text)
-                                                    .ui_text("已链接"),
+                                                    .ui_text("已迁移"),
                                             )
                                         }),
                                 )
                                 .when_some(row.link.as_ref(), |e, t| {
+                                    let open_target = t.clone();
                                     e.child(
-                                        div()
+                                        h_flex()
+                                            .id(("open-migrated-dir", i))
+                                            .max_w_full()
+                                            .items_center()
+                                            .gap_1()
+                                            .cursor_pointer()
                                             .text_size(px(type_scale::CAPTION))
                                             .text_color(p.system_blue_soft_text)
-                                            .truncate()
-                                            .child(format!("→ {}", display(t))),
+                                            .hover(move |s| s.text_color(p.accent_fill).underline())
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .child(format!("→ {}", display(t))),
+                                            )
+                                            .on_click(cx.listener(move |_, _, window, cx| {
+                                                if quota::is_demo_mode() {
+                                                    window.push_notification(
+                                                        Notification::info("演示模式不打开系统目录"),
+                                                        cx,
+                                                    );
+                                                    return;
+                                                }
+                                                if let Err(err) =
+                                                    system::open_in_explorer(&open_target)
+                                                {
+                                                    window.push_notification(
+                                                        Notification::error(err.to_string()),
+                                                        cx,
+                                                    );
+                                                }
+                                            })),
                                     )
                                 }),
                         )
                         .when(row.error.is_empty(), |e| {
                             e.child(div().font_semibold().text_size(px(16.)).child(size(total)))
+                                .when(has_backups, |e| {
+                                    e.child(
+                                        h_flex()
+                                            .id(("clean-backup", i))
+                                            .h(px(34.))
+                                            .px_2p5()
+                                            .gap_1()
+                                            .items_center()
+                                            .rounded(px(8.))
+                                            .bg(p.system_orange_soft_bg)
+                                            .text_size(px(type_scale::CAPTION))
+                                            .font_medium()
+                                            .text_color(p.system_orange_text)
+                                            .when(!page.busy && page.cleaning.is_none(), |el| {
+                                                el.cursor_pointer()
+                                                    .hover(move |s| s.opacity(0.86))
+                                                    .active(|s| s.opacity(0.75))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.clean_row_backups(i, window, cx)
+                                                        },
+                                                    ))
+                                            })
+                                            .when(is_cleaning, |el| el.opacity(0.7))
+                                            .child(Icon::new(LucideIcon::Trash).size(px(13.)))
+                                            .ui_text(backup_label.clone()),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id(("move-data", i))
                                         .px_3()
                                         .py_2()
                                         .rounded(px(8.))
-                                        .bg(p.system_blue_soft_bg)
-                                        .text_color(p.system_blue_soft_text)
+                                        .text_size(px(type_scale::CAPTION))
+                                        .font_medium()
+                                        .when(linked, |el| {
+                                            el.bg(p.secondary_fill)
+                                                .text_color(p.label_primary)
+                                                .when(!page.busy && !is_cleaning, |el| {
+                                                    el.cursor_pointer()
+                                                        .hover(move |s| {
+                                                            s.bg(p.secondary_fill_hover)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.choose_move(i, cx)
+                                                            },
+                                                        ))
+                                                })
+                                        })
+                                        .when(!linked, |el| {
+                                            el.bg(p.system_blue_soft_bg)
+                                                .text_color(p.system_blue_soft_text)
+                                                .when(!page.busy, |el| {
+                                                    el.cursor_pointer()
+                                                        .hover(move |s| {
+                                                            s.bg(p.accent_fill)
+                                                                .text_color(rgb(0xffffff))
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.choose_move(i, cx)
+                                                            },
+                                                        ))
+                                                })
+                                        })
                                         .ui_text(if linked {
                                             "迁回原位"
                                         } else {
                                             "开始迁移"
-                                        })
-                                        .when(!page.busy, |e| {
-                                            e.cursor_pointer()
-                                                .hover(move |s| {
-                                                    s.bg(p.accent_fill).text_color(rgb(0xffffff))
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.choose_move(i, cx)
-                                                }))
                                         }),
                                 )
                         })
@@ -1191,7 +1408,12 @@ impl CodeShiftApp {
                         }),
                 );
             if total > 0 {
-                let mut bar = h_flex().w_full().h(px(6.)).rounded_full().overflow_hidden();
+                let mut bar = h_flex()
+                    .w_full()
+                    .h(px(6.))
+                    .gap(px(2.))
+                    .rounded_full()
+                    .overflow_hidden();
                 let mut legend = h_flex()
                     .items_center()
                     .flex_wrap()
@@ -1204,7 +1426,9 @@ impl CodeShiftApp {
                         bar = bar.child(
                             div()
                                 .h_full()
+                                .min_w(px(3.))
                                 .w(relative(bytes as f32 / total as f32))
+                                .rounded(px(3.))
                                 .bg(colors[k]),
                         );
                         legend = legend.child(

@@ -1,6 +1,6 @@
 ﻿#define MyAppName "CodeShift"
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.1"
+#define MyAppVersion "0.1.2"
 #endif
 #define MyAppPublisher "CodeShift Contributors"
 #define MyAppURL "https://github.com/Shy2593666979/codeshift"

@@ -552,7 +552,10 @@ fn codex_session_roots(cli_root: &Path) -> Vec<PathBuf> {
         if let Ok(entries) = fs::read_dir(&home) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(".codex-") && !name.contains(".codeswitcher-") {
+                if name.starts_with(".codex-")
+                    && !name.contains(".codeshift-")
+                    && !name.contains(".codeswitcher-")
+                {
                     push_dir(entry.path());
                 }
             }

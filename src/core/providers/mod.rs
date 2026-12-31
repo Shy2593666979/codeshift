@@ -817,7 +817,7 @@ fn atomic_write_json(
         .and_then(|n| n.to_str())
         .unwrap_or("config.json");
     let tmp_path = parent_dir.join(format!(
-        "{file_name}.codeswitcher-{}.tmp",
+        "{file_name}.codeshift-{}.tmp",
         std::process::id()
     ));
 

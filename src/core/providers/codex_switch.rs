@@ -338,7 +338,7 @@ pub fn apply(target: &Account, backup: &Path, ambiguous: bool, write: bool) -> R
         .create(true)
         .truncate(false)
         .write(true)
-        .open(home.join("codeswitcher.lock"))?;
+        .open(home.join("codeshift.lock"))?;
     lock.try_lock().context("另一个窗口正在切换账号")?;
     storage()?;
     if write && !current(target) {

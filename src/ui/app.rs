@@ -238,11 +238,13 @@ impl CodeShiftApp {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let act_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active()
-                && !window.has_active_dialog(cx)
-                && !this.focus_handle.contains_focused(window, cx)
-            {
-                this.focus_handle.focus(window, cx);
+            if window.is_window_active() {
+                if !window.has_active_dialog(cx)
+                    && !this.focus_handle.contains_focused(window, cx)
+                {
+                    this.focus_handle.focus(window, cx);
+                }
+                this.maybe_auto_check_updates(Duration::from_secs(60), cx);
             }
         });
         let sidebar = crate::ui::sidebar::SidebarState::load(&db);
@@ -298,9 +300,19 @@ impl CodeShiftApp {
                 cx.background_executor()
                     .timer(Duration::from_millis(1500))
                     .await;
-                let _ = weak.update(cx, |this, cx| {
-                    this.check_for_updates(false, cx);
-                });
+                loop {
+                    let alive = weak
+                        .update(cx, |this, cx| {
+                            this.maybe_auto_check_updates(Duration::from_secs(300), cx);
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_secs(300))
+                        .await;
+                }
             })
             .detach();
         }
@@ -380,6 +392,10 @@ impl CodeShiftApp {
             "schedule_picker" => {
                 self.show_editor(window, cx);
                 self.schedule.choosing = true;
+                cx.notify();
+            }
+            "migration_cards" => {
+                self.migration.set_demo_cards();
                 cx.notify();
             }
             "migration_blocked" => {

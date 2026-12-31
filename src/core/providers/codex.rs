@@ -303,7 +303,7 @@ fn write_disk_auth_in_dir(
 
     let payload = format!("{}\n", serde_json::to_string_pretty(&disk_value)?);
     let tmp_path = parent_dir.join(format!(
-        "auth.json.codeswitcher-{}.tmp",
+        "auth.json.codeshift-{}.tmp",
         std::process::id()
     ));
 
@@ -483,7 +483,7 @@ fn sync_relay_config(dir: &Path, base_url: Option<&str>, model: Option<&str>) ->
 
     let rendered = format!("{}\n", lines_out.join("\n").trim_end());
     let tmp_path = dir.join(format!(
-        "config.toml.codeswitcher-{}.tmp",
+        "config.toml.codeshift-{}.tmp",
         std::process::id()
     ));
     fs::write(&tmp_path, rendered.as_bytes()).context("写入临时 config.toml 失败")?;
